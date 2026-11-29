@@ -1,0 +1,33 @@
+[project]
+name = "procore-harness"
+version = "0.1.0"
+description = "An agent harness that opens and closes Procore tickets."
+readme = "README.md"
+authors = [
+    { name = "eshan06" }
+]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+procore-harness = "procore_harness:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
