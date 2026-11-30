@@ -9,6 +9,7 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
+from support import MARKER_PREFIX, LiveRun
 
 from procore_harness.config import ConfigError, Settings, load_settings
 from procore_harness.procore import ProcoreClient, TaskItems, TokenProvider
@@ -32,17 +33,38 @@ def run_id() -> str:
     return uuid.uuid4().hex[:8]
 
 
+def close_earlier_leftovers(tasks: TaskItems) -> None:
+    """Close open Task Items that an earlier live run left behind (there is no delete tool).
+
+    Procore's search lags behind creates, but anything older than about a minute is found.
+    """
+    for task in tasks.find(query=MARKER_PREFIX):
+        if task.title.startswith(MARKER_PREFIX) and task.status != "closed":
+            tasks.close(task.id)
+
+
 @pytest.fixture
-def live_tasks(live_settings: Settings, run_id: str) -> Iterator[TaskItems]:
-    """A real adapter. Anything the test opened and left open is closed at teardown."""
+def live_run(live_settings: Settings, run_id: str) -> Iterator[LiveRun]:
+    """A real adapter. Starts by closing earlier leftovers; always closes what this run opened.
+
+    Teardown errors surface as their own error and never replace a failure from the test body.
+    """
     with httpx.Client(timeout=30.0) as http:
         tokens = TokenProvider(live_settings, http)
         client = ProcoreClient(live_settings, http, tokens)
         tasks = TaskItems(client, live_settings.project_id)
+        close_earlier_leftovers(tasks)
+        run = LiveRun(tasks, f"{MARKER_PREFIX} {run_id}]")
         try:
-            yield tasks
+            yield run
         finally:
-            leftovers = tasks.find(query=f"[procore-harness live {run_id}]")
-            for task in leftovers:
-                if task.status != "closed":
-                    tasks.close(task.id)
+            failures: list[str] = []
+            for task_id in run.opened:
+                try:
+                    # By the id open returned: search lags behind creates, so never search here.
+                    if tasks.show(task_id).status != "closed":
+                        tasks.close(task_id)
+                except Exception as exc:
+                    failures.append(f"Task Item {task_id}: {exc}")
+            if failures:
+                pytest.fail("Cleanup could not close: " + "; ".join(failures), pytrace=False)
