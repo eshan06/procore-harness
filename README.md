@@ -39,7 +39,8 @@ uv run procore-harness demo
 
 You approve the open and the close with y/N; add `--yes` to approve both without asking.
 The demo's task is titled `[procore-harness demo <run id>] ...` and is closed by id, never searched for, because Procore's search lags behind creates.
-If the close step fails, the demo still closes that task by id before it exits.
+If the close step fails, the demo still closes every task it opened, by id, before it exits.
+Step 2 fails if the agent searches instead of closing by id.
 It exits 0 only when all four steps behaved as expected, and otherwise names the failing step.
 CI runs the same demo offline against fakes.
 
