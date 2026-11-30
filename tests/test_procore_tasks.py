@@ -29,14 +29,15 @@ def fixture(name: str) -> object:
 
 
 class Rig:
-    def __init__(self, api: Callable[[httpx.Request], httpx.Response]) -> None:
+    def __init__(self, api: Callable[[httpx.Request], httpx.Response] | None = None) -> None:
+        handle = api or fake_procore
         self.requests: list[httpx.Request] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/oauth/token":
                 return httpx.Response(200, json={"access_token": TOKEN, "expires_in": 5400})
             self.requests.append(request)
-            return api(request)
+            return handle(request)
 
         settings = load_settings(
             {
@@ -58,14 +59,29 @@ class Rig:
         return self.requests[0]
 
 
-def create_requires_status(request: httpx.Request) -> httpx.Response:
-    """Mimics the live sandbox, which answers 422 when a create body has no valid status."""
-    status = json.loads(request.content).get("task_item", {}).get("status")
-    if status not in {"initiated", "in_progress", "ready_for_review", "closed", "void"}:
-        return httpx.Response(
-            422, json={"errors": {"status": [' not in ["initiated", "in_progress", ...]']}}
-        )
-    return httpx.Response(201, json=fixture("create_response.json"))
+VALID_STATUSES = {"initiated", "in_progress", "ready_for_review", "closed", "void"}
+
+
+def fake_procore(request: httpx.Request) -> httpx.Response:
+    """The shared fake Procore every Task test goes through by default.
+
+    It mimics the live sandbox: a create without a valid status answers 422, even though the
+    reference marks status optional, so any create path that omits it fails here.
+    """
+    path = request.url.path
+    if request.method == "GET" and path == BASE_PATH:
+        return httpx.Response(200, json=fixture("list_normal.json"))
+    if request.method == "GET":
+        return httpx.Response(200, json=fixture("show.json"))
+    if request.method == "POST" and path == BASE_PATH:
+        status = json.loads(request.content).get("task_item", {}).get("status")
+        if status not in VALID_STATUSES:
+            message = f" not in {sorted(VALID_STATUSES)}"
+            return httpx.Response(422, json={"errors": {"status": [message]}})
+        return httpx.Response(201, json=fixture("create_response.json"))
+    if request.method == "PATCH":
+        return httpx.Response(200, json=fixture("close_response.json"))
+    return httpx.Response(405, json={"message": "unexpected request"})
 
 
 def reply(status: int, name: str) -> Callable[[httpx.Request], httpx.Response]:
@@ -97,7 +113,7 @@ def multipart_parts(request: httpx.Request) -> dict[str, tuple[str, str]]:
 
 
 def test_find_sends_get_with_project_id_in_query_and_parses_items() -> None:
-    rig = Rig(reply(200, "list_normal.json"))
+    rig = Rig()
     items = rig.tasks.find()
     request = rig.request
     assert request.method == "GET"
@@ -118,7 +134,7 @@ def test_find_sends_get_with_project_id_in_query_and_parses_items() -> None:
 
 
 def test_find_sends_documented_filters_and_paging() -> None:
-    rig = Rig(reply(200, "list_normal.json"))
+    rig = Rig()
     rig.tasks.find(query="[procore-harness live abc]", status=["initiated", "closed"], ids=[1, 2])
     rig.tasks.find(page=3, per_page=10)
     first, second = rig.requests
@@ -131,7 +147,7 @@ def test_find_sends_documented_filters_and_paging() -> None:
 
 
 def test_show_sends_get_with_project_id_in_query() -> None:
-    rig = Rig(reply(200, "show.json"))
+    rig = Rig()
     task = rig.tasks.show(901)
     request = rig.request
     assert request.method == "GET"
@@ -143,7 +159,7 @@ def test_show_sends_get_with_project_id_in_query() -> None:
 
 
 def test_open_posts_json_with_title_and_initial_status() -> None:
-    rig = Rig(create_requires_status)
+    rig = Rig()
     task = rig.tasks.open("[procore-harness live fixture0] Example task")
     request = rig.request
     assert request.method == "POST"
@@ -161,15 +177,23 @@ def test_open_posts_json_with_title_and_initial_status() -> None:
     assert task.status == "initiated"
 
 
+def test_a_create_without_a_valid_status_gets_422_from_the_fake() -> None:
+    response = httpx.Client(transport=httpx.MockTransport(fake_procore)).post(
+        "https://sandbox.procore.com" + BASE_PATH, json={"task_item": {"title": "no status"}}
+    )
+    assert response.status_code == 422
+    assert "status" in response.json()["errors"]
+
+
 def test_open_rejects_a_blank_title_before_any_request() -> None:
-    rig = Rig(reply(201, "create_response.json"))
+    rig = Rig()
     with pytest.raises(ValueError):
         rig.tasks.open("   ")
     assert rig.requests == []
 
 
 def test_close_patches_multipart_with_only_the_status() -> None:
-    rig = Rig(reply(200, "close_response.json"))
+    rig = Rig()
     task = rig.tasks.close(904)
     request = rig.request
     assert request.method == "PATCH"
