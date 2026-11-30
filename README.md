@@ -27,6 +27,7 @@ uv sync && uv run pytest -m live -v
 ```
 
 Each run titles its task `[procore-harness live <run id>]`, prints the created task's id, and closes it at the end, because the harness has no delete tool.
+It closes the task even when an assertion fails, and the next run first closes any marked tasks an earlier run left open.
 If the close fails, the failure shows the HTTP status and response body.
 
 See `AGENTS.md` for how the harness works and the rules it follows.
