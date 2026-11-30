@@ -2,11 +2,15 @@
 
 from procore_harness.procore.auth import AuthError, TokenProvider
 from procore_harness.procore.client import ProcoreAPIError, ProcoreClient, RetriesExhaustedError
+from procore_harness.procore.tasks import TaskItem, TaskItems, TaskParseError
 
 __all__ = [
     "AuthError",
     "ProcoreAPIError",
     "ProcoreClient",
     "RetriesExhaustedError",
+    "TaskItem",
+    "TaskItems",
+    "TaskParseError",
     "TokenProvider",
 ]

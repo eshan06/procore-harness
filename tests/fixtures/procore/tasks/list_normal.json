@@ -1,0 +1,61 @@
+[
+  {
+    "id": 901,
+    "number": "T-1",
+    "title": "Check scaffold tags",
+    "description": "Synthetic fixture task.",
+    "description_rich_text": "<p>Synthetic fixture task.</p>",
+    "status": "initiated",
+    "created_at": "2026-01-05T15:04:05Z",
+    "due_date": "2026-02-01T17:00:00Z",
+    "date_notified": null,
+    "private": false,
+    "task_item_category": null,
+    "assignee": {
+      "login": "pat.assignee@example.com",
+      "id": 5001,
+      "name": "Pat Assignee"
+    },
+    "assignees": [
+      {
+        "login": "pat.assignee@example.com",
+        "id": 5001,
+        "name": "Pat Assignee",
+        "date_notified": "2026-01-05"
+      }
+    ],
+    "distribution_members": []
+  },
+  {
+    "id": 902,
+    "number": "T-2",
+    "title": "Review shop drawings",
+    "description": "Synthetic fixture task.",
+    "description_rich_text": "<p>Synthetic fixture task.</p>",
+    "status": "in_progress",
+    "created_at": "2026-01-05T15:04:05Z",
+    "due_date": null,
+    "date_notified": null,
+    "private": false,
+    "task_item_category": null,
+    "assignee": null,
+    "assignees": [],
+    "distribution_members": []
+  },
+  {
+    "id": 903,
+    "number": "T-3",
+    "title": "Order anchor bolts",
+    "description": "Synthetic fixture task.",
+    "description_rich_text": "<p>Synthetic fixture task.</p>",
+    "status": "closed",
+    "created_at": "2026-01-05T15:04:05Z",
+    "due_date": null,
+    "date_notified": null,
+    "private": false,
+    "task_item_category": null,
+    "assignee": null,
+    "assignees": [],
+    "distribution_members": []
+  }
+]

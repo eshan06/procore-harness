@@ -1,0 +1,207 @@
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+import pytest
+
+from procore_harness.config import load_settings
+from procore_harness.procore import (
+    ProcoreAPIError,
+    ProcoreClient,
+    TaskItem,
+    TaskItems,
+    TaskParseError,
+    TokenProvider,
+)
+from procore_harness.procore.tasks import close_form_files
+
+FIXTURES = Path(__file__).parent / "fixtures" / "procore" / "tasks"
+FIXTURE_ROOT = Path(__file__).parent / "fixtures"
+PROJECT_ID = "7"
+TOKEN = "tok-test"
+BASE_PATH = "/rest/v1.0/task_items"
+
+
+def fixture(name: str) -> object:
+    return json.loads((FIXTURES / name).read_text())
+
+
+class Rig:
+    def __init__(self, api: Callable[[httpx.Request], httpx.Response]) -> None:
+        self.requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/oauth/token":
+                return httpx.Response(200, json={"access_token": TOKEN, "expires_in": 5400})
+            self.requests.append(request)
+            return api(request)
+
+        settings = load_settings(
+            {
+                "PROCORE_CLIENT_ID": "client-id",
+                "PROCORE_CLIENT_SECRET": "client-secret",
+                "PROCORE_COMPANY_ID": "42",
+                "PROCORE_PROJECT_ID": PROJECT_ID,
+                "PROCORE_API_BASE": "https://sandbox.procore.com",
+                "PROCORE_AUTH_BASE": "https://login-sandbox.procore.com",
+            }
+        )
+        http = httpx.Client(transport=httpx.MockTransport(handler))
+        client = ProcoreClient(settings, http, TokenProvider(settings, http))
+        self.tasks = TaskItems(client, PROJECT_ID)
+
+    @property
+    def request(self) -> httpx.Request:
+        assert len(self.requests) == 1
+        return self.requests[0]
+
+
+def reply(status: int, name: str) -> Callable[[httpx.Request], httpx.Response]:
+    return lambda request: httpx.Response(status, json=fixture(name))
+
+
+def assert_common_headers(request: httpx.Request) -> None:
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["Procore-Company-Id"] == "42"
+    assert request.url.host == "sandbox.procore.com"
+
+
+def multipart_parts(request: httpx.Request) -> dict[str, tuple[str, str]]:
+    """Map each form field name to its (Content-Disposition header, value)."""
+    content_type = request.headers["Content-Type"]
+    match = re.fullmatch(r"multipart/form-data; boundary=(\S+)", content_type)
+    assert match, content_type
+    delimiter = b"--" + match.group(1).encode()
+    parts: dict[str, tuple[str, str]] = {}
+    for raw in request.content.split(delimiter)[1:-1]:
+        head, _, value = raw.strip(b"\r\n").partition(b"\r\n\r\n")
+        disposition = next(
+            line for line in head.decode().split("\r\n") if line.startswith("Content-Disposition")
+        )
+        name = re.search(r'name="([^"]+)"', disposition)
+        assert name
+        parts[name.group(1)] = (disposition, value.decode())
+    return parts
+
+
+def test_find_sends_get_with_project_id_in_query_and_parses_items() -> None:
+    rig = Rig(reply(200, "list_normal.json"))
+    items = rig.tasks.find()
+    request = rig.request
+    assert request.method == "GET"
+    assert request.url.path == BASE_PATH
+    assert dict(request.url.params) == {"project_id": PROJECT_ID, "page": "1", "per_page": "100"}
+    assert request.content == b""
+    assert_common_headers(request)
+    assert items[0] == TaskItem(
+        id=901,
+        title="Check scaffold tags",
+        status="initiated",
+        number="T-1",
+        due_date="2026-02-01T17:00:00Z",
+        assignee_name="Pat Assignee",
+    )
+    assert [t.status for t in items] == ["initiated", "in_progress", "closed"]
+    assert items[1].assignee_name is None
+
+
+def test_find_sends_documented_filters_and_paging() -> None:
+    rig = Rig(reply(200, "list_normal.json"))
+    rig.tasks.find(query="[procore-harness live abc]", status=["initiated", "closed"], ids=[1, 2])
+    rig.tasks.find(page=3, per_page=10)
+    first, second = rig.requests
+    params = first.url.params
+    assert params["project_id"] == PROJECT_ID
+    assert params["filters[query]"] == "[procore-harness live abc]"
+    assert params["filters[status]"] == "initiated,closed"
+    assert params["filters[id]"] == "1,2"
+    assert dict(second.url.params) == {"project_id": PROJECT_ID, "page": "3", "per_page": "10"}
+
+
+def test_show_sends_get_with_project_id_in_query() -> None:
+    rig = Rig(reply(200, "show.json"))
+    task = rig.tasks.show(901)
+    request = rig.request
+    assert request.method == "GET"
+    assert request.url.path == f"{BASE_PATH}/901"
+    assert dict(request.url.params) == {"project_id": PROJECT_ID}
+    assert_common_headers(request)
+    assert task.id == 901
+    assert task.title == "Check scaffold tags"
+
+
+def test_open_posts_json_with_only_the_title() -> None:
+    rig = Rig(reply(201, "create_response.json"))
+    task = rig.tasks.open("[procore-harness live fixture0] Example task")
+    request = rig.request
+    assert request.method == "POST"
+    assert request.url.path == BASE_PATH
+    assert dict(request.url.params) == {"project_id": PROJECT_ID}
+    assert request.headers["Content-Type"] == "application/json"
+    assert json.loads(request.content) == {
+        "task_item": {"title": "[procore-harness live fixture0] Example task"}
+    }
+    assert_common_headers(request)
+    assert task.id == 904
+    assert task.status == "initiated"
+
+
+def test_open_rejects_a_blank_title_before_any_request() -> None:
+    rig = Rig(reply(201, "create_response.json"))
+    with pytest.raises(ValueError):
+        rig.tasks.open("   ")
+    assert rig.requests == []
+
+
+def test_close_patches_multipart_with_only_the_status() -> None:
+    rig = Rig(reply(200, "close_response.json"))
+    task = rig.tasks.close(904)
+    request = rig.request
+    assert request.method == "PATCH"
+    assert request.url.path == f"{BASE_PATH}/904"
+    assert dict(request.url.params) == {"project_id": PROJECT_ID}
+    assert_common_headers(request)
+    parts = multipart_parts(request)
+    assert list(parts) == ["task_item"]
+    disposition, value = parts["task_item"]
+    assert "filename" not in disposition  # a plain form field, not a file upload
+    assert value == '{"status":"closed"}'
+    assert task.status == "closed"
+
+
+def test_close_form_files_is_one_json_string_part() -> None:
+    assert close_form_files() == {"task_item": (None, '{"status":"closed"}')}
+
+
+def test_api_errors_propagate_with_status() -> None:
+    rig = Rig(lambda request: httpx.Response(403, json={"message": "Forbidden"}))
+    with pytest.raises(ProcoreAPIError) as excinfo:
+        rig.tasks.close(904)
+    assert excinfo.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"id": 1}, [1, 2], {"id": "1", "title": "t", "status": "closed"}, {"id": 1, "title": "t"}],
+)
+def test_malformed_task_bodies_raise_parse_error(body: object) -> None:
+    rig = Rig(lambda request: httpx.Response(200, json=body))
+    with pytest.raises(TaskParseError):
+        rig.tasks.show(1)
+
+
+def test_find_rejects_a_non_list_body() -> None:
+    rig = Rig(lambda request: httpx.Response(200, json={"id": 1}))
+    with pytest.raises(TaskParseError):
+        rig.tasks.find()
+
+
+def test_fixtures_only_use_example_com_emails() -> None:
+    email = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+)")
+    files = sorted(FIXTURE_ROOT.rglob("*.json"))
+    assert files, "expected fixture files"
+    for path in files:
+        for domain in email.findall(path.read_text()):
+            assert domain.lower() == "example.com", f"{path.name} has a non-example.com email"

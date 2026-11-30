@@ -1,0 +1,149 @@
+"""Task Items adapter: find, show, open, and close tickets in the Procore Tasks tool.
+
+The Tasks tool is the Task Items API (`/rest/v1.0/task_items`). `/rest/v1.0/tasks` is the legacy
+Schedule tool and is never used here. Shapes were checked against the Procore reference:
+https://developers.procore.com/reference/rest/task-items?version=latest
+
+- Find: GET /rest/v1.0/task_items?project_id=...  with `filters[query]`, `filters[status]`,
+  `filters[id]`, `page`, and `per_page`. The array filters are documented as `style: form`,
+  `explode: false`, so several values are sent comma-joined in one parameter.
+- Show: GET /rest/v1.0/task_items/{id}?project_id=...
+- Open: POST /rest/v1.0/task_items?project_id=... with JSON `{"task_item": {"title": ...}}`
+  (201 Created).
+- Close: PATCH /rest/v1.0/task_items/{id}?project_id=... as multipart/form-data with only
+  `task_item` status set to `closed` (200 OK). The docs do not say how to encode the nested
+  field in multipart; the reference's code sample sends `task_item` as one JSON-string form part,
+  and `close_form_files` below follows that. If a live run shows another encoding is needed,
+  that one function is the only place to change.
+
+There is deliberately no delete and no general edit: close sets only the status.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from procore_harness.procore.client import ProcoreClient
+
+TASK_ITEMS_PATH = "/rest/v1.0/task_items"
+CLOSED_STATUS = "closed"
+DEFAULT_PER_PAGE = 100
+
+
+class TaskParseError(RuntimeError):
+    """Procore answered 2xx but the body was not a Task Item as documented."""
+
+
+@dataclass(frozen=True)
+class TaskItem:
+    """The compact view of a Task Item that the harness needs."""
+
+    id: int
+    title: str
+    status: str
+    number: str | None = None
+    due_date: str | None = None
+    assignee_name: str | None = None
+
+
+def close_form_files(status: str = CLOSED_STATUS) -> dict[str, tuple[None, str]]:
+    """The multipart body that sets a Task Item's status.
+
+    One form part named `task_item` whose value is a JSON string, as in the reference's code
+    sample. The `None` filename keeps it a plain form field, not a file upload.
+    """
+    payload = json.dumps({"status": status}, separators=(",", ":"))
+    return {"task_item": (None, payload)}
+
+
+class TaskItems:
+    """Find, show, open, and close Task Items in one project."""
+
+    def __init__(self, client: ProcoreClient, project_id: str) -> None:
+        self._client = client
+        self._project_id = project_id
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(project_id={self._project_id!r})"
+
+    def find(
+        self,
+        *,
+        query: str | None = None,
+        status: Sequence[str] | None = None,
+        ids: Sequence[int] | None = None,
+        page: int = 1,
+        per_page: int = DEFAULT_PER_PAGE,
+    ) -> list[TaskItem]:
+        """Return one page of Task Items, filtered by text, status, or ID."""
+        params: dict[str, Any] = {
+            "project_id": self._project_id,
+            "page": page,
+            "per_page": per_page,
+        }
+        if query:
+            params["filters[query]"] = query
+        if status:
+            params["filters[status]"] = ",".join(status)
+        if ids:
+            params["filters[id]"] = ",".join(str(i) for i in ids)
+        body = self._client.get(TASK_ITEMS_PATH, params=params).json()
+        if not isinstance(body, list):
+            raise TaskParseError("Expected a JSON list from the Task Items list endpoint.")
+        return [_parse_task(item) for item in body]
+
+    def show(self, task_id: int) -> TaskItem:
+        """Return one Task Item."""
+        response = self._client.get(
+            f"{TASK_ITEMS_PATH}/{task_id}", params={"project_id": self._project_id}
+        )
+        return _parse_task(response.json())
+
+    def open(self, title: str) -> TaskItem:
+        """Create a Task Item with only a title; Procore fills in the rest."""
+        if not title.strip():
+            raise ValueError("A Task Item needs a non-empty title.")
+        response = self._client.post(
+            TASK_ITEMS_PATH,
+            params={"project_id": self._project_id},
+            json={"task_item": {"title": title}},
+        )
+        return _parse_task(response.json())
+
+    def close(self, task_id: int) -> TaskItem:
+        """Close a Task Item by sending only its status, as multipart form data."""
+        response = self._client.patch(
+            f"{TASK_ITEMS_PATH}/{task_id}",
+            params={"project_id": self._project_id},
+            files=close_form_files(),
+        )
+        return _parse_task(response.json())
+
+
+def _parse_task(raw: object) -> TaskItem:
+    if not isinstance(raw, Mapping):
+        raise TaskParseError("Expected a JSON object for a Task Item.")
+    task_id = raw.get("id")
+    title = raw.get("title")
+    status = raw.get("status")
+    if isinstance(task_id, bool) or not isinstance(task_id, int) or not isinstance(title, str):
+        raise TaskParseError("Task Item is missing an integer id or a string title.")
+    if not isinstance(status, str):
+        raise TaskParseError("Task Item is missing a status; use the normal or extended view.")
+    assignee = raw.get("assignee")
+    assignee_name = assignee.get("name") if isinstance(assignee, Mapping) else None
+    return TaskItem(
+        id=task_id,
+        title=title,
+        status=status,
+        number=_optional_str(raw.get("number")),
+        due_date=_optional_str(raw.get("due_date")),
+        assignee_name=_optional_str(assignee_name),
+    )
+
+
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
