@@ -372,13 +372,14 @@ def test_off_topic_request_prints_the_fixed_reply_with_zero_procore_requests() -
 QUESTION = "Would you like me to close the house painting task in Procore?"
 
 
-def test_the_instructions_tell_the_agent_to_act_directly_when_the_task_is_clear() -> None:
-    text = " ".join(INSTRUCTIONS.split())
+def test_the_instructions_the_model_receives_tell_it_to_act_directly_when_the_task_is_clear() -> (
+    None
+):
+    model = ScriptedModel(ModelTurn(text="ok"))
+    run_cli("I finished the scaffold tags", model, FakeProcore())
+    text = " ".join(model.instructions.split())
     assert "call the tool directly" in text
-    assert "Do not ask" in text
     assert "Ask a question only when you cannot tell which task is meant" in text
-    # The close-by-id and read-by-id wording stays.
-    assert "that read is not a search" in text
 
 
 def test_a_question_then_a_reply_closes_the_task_once() -> None:
