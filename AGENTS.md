@@ -5,7 +5,7 @@
 procore-harness is a Python agent harness that lets an AI agent open and close tickets in Procore, the construction project management software our client companies use.
 The scope is deliberately small: the agent can find, open, and close tickets, and nothing else.
 It runs only against Procore's Developer Sandbox, never a real company's account.
-Open decision: which Procore ticket type to support first (Tasks or RFIs).
+Ticket type: Procore Tasks only; RFIs are out of scope.
 
 ## Stack and commands
 
