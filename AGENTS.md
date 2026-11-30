@@ -32,7 +32,9 @@ These are enforced in code, never only in a prompt.
 ## Procore API notes
 
 - Every request needs the `Procore-Company-Id` header plus an OAuth bearer token.
-- Open is a POST; close is a PATCH that sends only the status field.
+- Open is a POST; close is a PATCH that sends only the field that closes the ticket.
+  Tasks, punch items, and observations close with `status: "closed"`.
+  RFIs close with `accepted: true` (and reopen with `accepted: false`), because the RFI update body has no status field.
 - The project ID goes in a different place per tool: the URL path for RFIs, the query string for Tasks, and the request body for punch items and observations.
 - The Tasks update endpoint is documented as multipart form data, not JSON.
 - Closing an RFI needs Admin on the RFIs tool, or "Act as RFI Manager" plus being that RFI's manager or creator.
