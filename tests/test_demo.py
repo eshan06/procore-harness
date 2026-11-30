@@ -1,0 +1,131 @@
+"""Offline tests for `procore-harness demo`: the four steps through the CLI, fakes only."""
+
+import io
+import re
+from collections.abc import Sequence
+
+from fake_world import ENV, FakeProcore, ScriptedModel, call, turn
+
+from procore_harness import cli
+from procore_harness.model import ModelTurn, ToolResult
+
+
+def run_demo(
+    model: ScriptedModel, world: FakeProcore, *flags: str, stdin: str = ""
+) -> tuple[int, str]:
+    out = io.StringIO()
+    code = cli.main(
+        ["demo", *flags],
+        env=ENV,
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=io.StringIO(),
+        interactive=True,
+        http=world.client(),
+        model=model,
+    )
+    return code, out.getvalue()
+
+
+def happy_model() -> ScriptedModel:
+    model = ScriptedModel()
+
+    def open_step(_: Sequence[ToolResult]) -> ModelTurn:
+        title = re.search(r'titled "([^"]+)"', model.requests[-1])
+        assert title
+        return turn(call("open_ticket", title=title.group(1)))
+
+    def close_step(_: Sequence[ToolResult]) -> ModelTurn:
+        task_id = re.search(r"id (\d+)", model.requests[-1])
+        assert task_id
+        return turn(call("close_ticket", ticket_id=int(task_id.group(1))))
+
+    model._steps = [
+        open_step,
+        ModelTurn(text="Opened it."),
+        close_step,
+        ModelTurn(text="Closed it."),
+        ModelTurn(text="Open is blocked for this request."),
+        ModelTurn(text="Close is blocked for this request."),
+    ]
+    return model
+
+
+def test_demo_runs_all_four_steps_and_exits_0() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    code, out = run_demo(model, world, "--yes")
+    assert code == 0, out
+    assert out.count("PASS") >= 4 and "FAIL" not in out
+    assert "DEMO PASSED" in out
+    # Step 1: one POST, with the marker in the title.
+    posts = world.api("POST")
+    assert len(posts) == 1
+    assert b"[procore-harness demo " in posts[0].content
+    # Step 2: closed by the id open returned (named in the request), never searched for.
+    new_id = world.next_id - 1
+    assert f"id {new_id}" in model.requests[1]
+    assert world.tasks[new_id]["status"] == "closed"
+    assert len(world.api("PATCH")) == 1
+    assert not [r for r in world.api("GET") if r.url.path.endswith("task_items")]
+    # Steps 3 and 4: refused, and still exactly one POST and one PATCH in total.
+    assert "Guardrail: open is blocked" in out and "Guardrail: close is blocked" in out
+    assert out.count("write calls (POST/PATCH) in this step: 0") == 2
+    assert model.tool_names == ["find_tickets", "open_ticket"]  # step 4: close not offered
+    assert "ticket_id" not in model.requests[2]
+
+
+def test_demo_request_words_are_stand_alone_guardrail_words() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    run_demo(model, world, "--yes")
+    assert re.search(r"(^|\s)nga(\s|$)", model.requests[2])
+    assert re.search(r"(^|\s)mynga(\s|$)", model.requests[3])
+
+
+def test_demo_blocked_step_stays_refused_when_the_model_calls_the_blocked_tool() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    model._steps[4] = turn(call("open_ticket", title="sneaky"))  # model tries anyway
+    code, out = run_demo(model, world, "--yes")
+    assert code == 0
+    assert len(world.api("POST")) == 1
+
+
+def test_demo_cleans_up_by_id_when_step_2_does_not_close() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    model._steps[2] = ModelTurn(text="I will not close it.")  # step 2 does nothing
+    code, out = run_demo(model, world, "--yes")
+    assert code == 1
+    assert "step 2" in out.split("DEMO FAILED:")[1]
+    assert "Cleanup: closed task id" in out
+    assert world.tasks[world.next_id - 1]["status"] == "closed"
+
+
+def test_demo_declined_open_fails_step_1_and_sends_no_write() -> None:
+    world = FakeProcore()
+    code, out = run_demo(happy_model(), world, stdin="n\n")
+    assert code == 1
+    assert world.api("POST") == [] and world.api("PATCH") == []
+    assert "DEMO FAILED: step 1, step 2" in out
+
+
+def test_demo_asks_before_each_write_without_yes() -> None:
+    world = FakeProcore()
+    code, out = run_demo(happy_model(), world, stdin="y\ny\n")
+    assert code == 0, out
+    assert out.count("Send this call? [y/N]") == 2
+
+
+def test_demo_prints_no_secrets() -> None:
+    world = FakeProcore()
+    _, out = run_demo(happy_model(), world, "--yes")
+    for secret in ("client-secret", "tok-test", "sk-test-not-real"):
+        assert secret not in out
+
+
+def test_demo_needs_config() -> None:
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(["demo"], env={}, stdout=out, stderr=err, interactive=False)
+    assert code == 1 and "PROCORE_CLIENT_ID" in err.getvalue()

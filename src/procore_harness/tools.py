@@ -174,6 +174,8 @@ class Dispatcher:
         self._specs = tool_specs()
         self.writes = 0
         self.cap_hit = False
+        self.opened: list[TaskItem] = []  # tasks this run opened, as Procore returned them
+        self.closed_ids: list[int] = []  # ids this run closed
 
     def specs(self) -> list[ToolSpec]:
         """The tools to offer: a blocked action's tool is left out entirely."""
@@ -241,6 +243,7 @@ class Dispatcher:
             ticket = self._tasks.open(title)
         except Exception as exc:
             raise WriteFailedError(f"open_ticket failed: {exc}") from exc
+        self.opened.append(ticket)
         return _outcome(
             Kind.OK,
             opened=_ticket_json(ticket),
@@ -269,6 +272,7 @@ class Dispatcher:
             closed = self._tasks.close(ticket_id)
         except Exception as exc:
             raise WriteFailedError(f"close_ticket failed: {exc}") from exc
+        self.closed_ids.append(ticket_id)
         return _outcome(Kind.OK, closed=_ticket_json(closed), note=_DATA_NOTE)
 
     def _preview(self, plan: PlannedCall) -> None:

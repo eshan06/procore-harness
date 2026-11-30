@@ -1,5 +1,6 @@
 """Command line entry point: procore-harness "<request>" [--project-id N] [--yes] [--dry-run].
 
+`procore-harness demo [--project-id N] [--yes]` runs the four-step demo (see demo.py).
 Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
 Exit 2 means the request text contains a guardrail word and the run completed no write; the
 blocked actions are always named in a notice, whatever the exit code.
@@ -23,6 +24,7 @@ from openai import OpenAI
 from procore_harness.agent import Outcome, run_agent
 from procore_harness.approval import ConsoleApprover
 from procore_harness.config import ConfigError, Settings, load_settings
+from procore_harness.demo import run_demo
 from procore_harness.guardrails import blocked_actions
 from procore_harness.model import Model, OpenAIResponsesModel
 from procore_harness.procore import (
@@ -94,6 +96,8 @@ def main(
     stderr = stderr or sys.stderr
     if interactive is None:
         interactive = stdin.isatty()
+    if argv is not None and list(argv)[:1] == ["demo"]:
+        return _demo(list(argv)[1:], env, stdin, stdout, stderr, interactive, http, model)
     try:
         args = _build_parser().parse_args(argv)
     except _UsageError as exc:
@@ -158,3 +162,45 @@ def _openai_api_key(env: Mapping[str, str] | None) -> str:
     if not key:
         raise ConfigError("OPENAI_API_KEY is required but missing or empty.")
     return key
+
+
+def _demo(
+    argv: list[str],
+    env: Mapping[str, str] | None,
+    stdin: TextIO,
+    stdout: TextIO,
+    stderr: TextIO,
+    interactive: bool,
+    http: httpx.Client | None,
+    model: Model | None,
+) -> int:
+    """`procore-harness demo [--project-id N] [--yes]`: the four-step walkthrough."""
+    parser = _Parser(
+        prog="procore-harness demo",
+        description="Open and close a marked task, then show both guardrails refusing.",
+    )
+    parser.add_argument("--project-id", help="Procore project id (default: PROCORE_PROJECT_ID)")
+    parser.add_argument("--yes", action="store_true", help="approve every write without asking")
+    try:
+        args = parser.parse_args(argv)
+    except _UsageError as exc:
+        print(f"procore-harness demo: {exc}", file=stderr)
+        return EXIT_ERROR
+    except SystemExit as exc:  # --help
+        return int(exc.code or 0)
+    try:
+        settings = load_settings(env)
+        project_id = _project_id(args.project_id, settings)
+        if model is None:
+            model = OpenAIResponsesModel(OpenAI(api_key=_openai_api_key(env)), settings.model)
+    except (ConfigError, ValueError) as exc:
+        print(f"procore-harness demo: {exc}", file=stderr)
+        return EXIT_ERROR
+    own_http = http is None
+    client = http or httpx.Client(timeout=HTTP_TIMEOUT_SECONDS)
+    try:
+        approver = ConsoleApprover(stdin, stdout, interactive=interactive, assume_yes=args.yes)
+        return run_demo(settings, project_id, client, model, approver, stdout)
+    finally:
+        if own_http:
+            client.close()
