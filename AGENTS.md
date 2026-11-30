@@ -37,6 +37,7 @@ These are enforced in code, never only in a prompt.
 - Every request needs the `Procore-Company-Id` header plus an OAuth bearer token.
 - Creating a Task needs a status (e.g. initiated), even though Procore's docs don't mark it required.
 - Procore's Task search lags behind creates: a find right after creating a Task can return nothing for up to about a minute, so close a Task using the id returned when it was opened, not by searching again.
+- Tell the model plainly that close_ticket reads the task by id automatically and that this is not a search; otherwise it may refuse to close a task by id when told not to search.
 - Open is a POST; close is a PATCH that sends only the field that closes the ticket.
   Tasks, punch items, and observations close with `status: "closed"`.
   RFIs close with `PATCH /rest/v1.0/projects/{project_id}/rfis/{id}` and `{"rfi": {"accepted": true}}` (reopen with `accepted: false`), because the RFI update body has no status field.

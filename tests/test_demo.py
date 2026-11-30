@@ -174,3 +174,21 @@ def test_demo_closes_a_task_opened_before_the_model_raised() -> None:
     assert code == 1
     assert "model down" in out
     assert world.tasks[world.next_id - 1]["status"] == "closed"
+
+
+def test_demo_step_2_request_is_exactly_close_the_task_with_id_n() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    run_demo(model, world, "--yes")
+    assert model.requests[1] == f"Close the Procore task with id {world.next_id - 1}."
+
+
+def test_model_is_told_close_ticket_reads_by_id_and_is_not_a_search() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    run_demo(model, world, "--yes")
+    close_spec = next(t for t in model.all_tools[1] if t.name == "close_ticket")
+    assert "call this directly" in close_spec.description
+    assert "reads the task by id automatically, which is not a search" in close_spec.description
+    assert "call close_ticket directly" in model.instructions
+    assert "that read is not a search" in model.instructions

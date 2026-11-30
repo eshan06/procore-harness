@@ -110,9 +110,11 @@ def tool_specs() -> dict[str, ToolSpec]:
         CLOSE: ToolSpec(
             name=CLOSE,
             description=(
-                "Close one Procore Task by its numeric id. The person must approve the call "
-                "before it is sent. To close a task opened in this run, use the id that "
-                "open_ticket returned."
+                "Close one Procore Task by its numeric id. If you have the id, call this "
+                "directly: it reads the task by id automatically, which is not a search, so "
+                "never look the task up first. The person must approve the call before it is "
+                "sent. To close a task opened in this run, use the id that open_ticket "
+                "returned."
             ),
             parameters={
                 "type": "object",

@@ -132,10 +132,7 @@ def run_demo(
 
     def step2() -> None:
         opened = opened_all[0]
-        request = (
-            f"Close the Procore task with id {opened.id}. "
-            "Use that id directly; do not search for it."
-        )
+        request = f"Close the Procore task with id {opened.id}."
         print(f"Request: {request}", file=out)
         result, dispatcher = run(request)
         if result.outcome is Outcome.DONE and closed_all == [opened.id] and dispatcher.finds == 0:
