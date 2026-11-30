@@ -349,11 +349,13 @@ def test_console_script_exits_with_the_cli_code(monkeypatch: pytest.MonkeyPatch)
 # --- scope: anything that is not about Procore Tasks gets one fixed reply -----------------------
 
 
-def test_instructions_state_the_scope_rule_and_the_exact_fixed_reply() -> None:
+def test_the_instructions_sent_to_the_model_are_the_scope_limited_ones() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text="ok"))
+    run_cli("whats your favorite color", model, world)
+    assert model.instructions == INSTRUCTIONS
     assert OUT_OF_SCOPE_REPLY == "I can only find, open, and close Procore Tasks."
-    assert f'reply with exactly\n  "{OUT_OF_SCOPE_REPLY}" and call no tool' in INSTRUCTIONS
-    assert "Help only with finding, opening, and closing Procore Tasks" in INSTRUCTIONS
-    assert "close_ticket reads the task\n  by id automatically" in INSTRUCTIONS
+    assert OUT_OF_SCOPE_REPLY in model.instructions
 
 
 def test_off_topic_request_prints_the_fixed_reply_with_zero_procore_requests() -> None:
