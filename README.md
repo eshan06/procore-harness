@@ -21,6 +21,29 @@ Before every open and close, the exact planned call is shown and you answer y/N;
 `--dry-run` prints the planned calls and sends no write.
 Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
 
+## Run the demo
+
+One command opens a marked task, closes it by the id open returned, then sends an `nga` request and a `mynga` request and shows both refusals with zero Procore write calls.
+It needs these in `.env` (see `.env.example`):
+
+- `PROCORE_CLIENT_ID`, `PROCORE_CLIENT_SECRET`, `PROCORE_COMPANY_ID`, `PROCORE_PROJECT_ID`
+- `PROCORE_API_BASE=https://sandbox.procore.com` and `PROCORE_AUTH_BASE=https://login-sandbox.procore.com`
+- `OPENAI_API_KEY`, and optionally `PROCORE_HARNESS_MODEL`
+
+From the repository root:
+
+```
+uv sync
+uv run procore-harness demo
+```
+
+You approve the open and the close with y/N; add `--yes` to approve both without asking.
+The demo's task is titled `[procore-harness demo <run id>] ...` and is closed by id, never searched for, because Procore's search lags behind creates.
+If the close step fails, the demo still closes every task it opened, by id, before it exits.
+Step 2 fails if the agent searches instead of closing by id.
+It exits 0 only when all four steps behaved as expected, and otherwise names the failing step.
+CI runs the same demo offline against fakes.
+
 ## Develop
 
 - Tests: `uv run pytest`

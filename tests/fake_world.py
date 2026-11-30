@@ -124,12 +124,14 @@ class ScriptedModel:
         self._repeat_last = repeat_last
         self.requests: list[str] = []
         self.tools: list[ToolSpec] = []
+        self.all_tools: list[list[ToolSpec]] = []  # the tools offered at each start
         self.results: list[list[ToolResult]] = []
         self.turns = 0
 
     def start(self, request: str, *, instructions: str, tools: Sequence[ToolSpec]) -> ModelTurn:
         self.requests.append(request)
         self.tools = list(tools)
+        self.all_tools.append(list(tools))
         self.instructions = instructions
         return self._next([])
 

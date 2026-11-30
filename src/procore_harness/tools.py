@@ -110,9 +110,11 @@ def tool_specs() -> dict[str, ToolSpec]:
         CLOSE: ToolSpec(
             name=CLOSE,
             description=(
-                "Close one Procore Task by its numeric id. The person must approve the call "
-                "before it is sent. To close a task opened in this run, use the id that "
-                "open_ticket returned."
+                "Close one Procore Task by its numeric id. If you have the id, call this "
+                "directly: it reads the task by id automatically, which is not a search, so "
+                "never look the task up first. The person must approve the call before it is "
+                "sent. To close a task opened in this run, use the id that open_ticket "
+                "returned."
             ),
             parameters={
                 "type": "object",
@@ -163,6 +165,8 @@ class Dispatcher:
         write_cap: int = DEFAULT_WRITE_CAP,
         dry_run: bool = False,
         out: TextIO | None = None,
+        opened: list[TaskItem] | None = None,
+        closed_ids: list[int] | None = None,
     ) -> None:
         self._tasks = tasks
         self._project_id = project_id
@@ -174,6 +178,10 @@ class Dispatcher:
         self._specs = tool_specs()
         self.writes = 0
         self.cap_hit = False
+        self.finds = 0
+        # Tasks opened and ids closed; a caller may pass lists to keep them across a failed run.
+        self.opened: list[TaskItem] = [] if opened is None else opened
+        self.closed_ids: list[int] = [] if closed_ids is None else closed_ids
 
     def specs(self) -> list[ToolSpec]:
         """The tools to offer: a blocked action's tool is left out entirely."""
@@ -193,6 +201,7 @@ class Dispatcher:
         try:
             args = _parse_arguments(arguments)
             if name == FIND:
+                self.finds += 1
                 return self._find(args)
             if action is not None and self.writes >= self._write_cap:
                 self.cap_hit = True
@@ -241,6 +250,7 @@ class Dispatcher:
             ticket = self._tasks.open(title)
         except Exception as exc:
             raise WriteFailedError(f"open_ticket failed: {exc}") from exc
+        self.opened.append(ticket)
         return _outcome(
             Kind.OK,
             opened=_ticket_json(ticket),
@@ -269,6 +279,7 @@ class Dispatcher:
             closed = self._tasks.close(ticket_id)
         except Exception as exc:
             raise WriteFailedError(f"close_ticket failed: {exc}") from exc
+        self.closed_ids.append(ticket_id)
         return _outcome(Kind.OK, closed=_ticket_json(closed), note=_DATA_NOTE)
 
     def _preview(self, plan: PlannedCall) -> None:
