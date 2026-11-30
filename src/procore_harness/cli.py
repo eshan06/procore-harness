@@ -1,6 +1,8 @@
 """Command line entry point: procore-harness "<request>" [--project-id N] [--yes] [--dry-run].
 
 Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
+Exit 2 means the request text contains a guardrail word and the run completed no write; the
+blocked actions are always named in a notice, whatever the exit code.
 Everything the run needs from outside (environment, streams, HTTP client, model) can be injected
 so tests drive the real entry point offline.
 """
@@ -61,7 +63,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="procore-harness",
         description="Open and close Procore Tasks in the Developer Sandbox with an AI agent.",
-        epilog="Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.",
+        epilog=(
+            "Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error. "
+            "2 means the request contains a guardrail word and no write was completed."
+        ),
     )
     parser.add_argument("request", help="what you want done, in plain words")
     parser.add_argument("--project-id", help="Procore project id (default: PROCORE_PROJECT_ID)")

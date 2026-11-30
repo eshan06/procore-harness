@@ -173,8 +173,6 @@ class Dispatcher:
         self._out = out or sys.stdout
         self._specs = tool_specs()
         self.writes = 0
-        self.calls = 0
-        self.refusals: list[str] = []
         self.cap_hit = False
 
     def specs(self) -> list[ToolSpec]:
@@ -184,10 +182,8 @@ class Dispatcher:
         ]
 
     def dispatch(self, name: str, arguments: str) -> ToolOutcome:
-        self.calls += 1
         action = _ACTION_OF_TOOL.get(name)
         if action is not None and action in self._blocked:
-            self.refusals.append(name)
             return _outcome(
                 Kind.REFUSED,
                 error=f"{name} is blocked by a guardrail for this request and cannot be run.",
@@ -306,12 +302,16 @@ def _optional_text(args: dict[str, Any], key: str) -> str | None:
 def _ticket_json(ticket: TaskItem) -> dict[str, Any]:
     return {
         "id": ticket.id,
-        "number": ticket.number,
-        "title": printable(ticket.title)[:MAX_TITLE_CHARS],
-        "status": ticket.status,
-        "due_date": ticket.due_date,
-        "assignee_name": ticket.assignee_name,
+        "number": _field(ticket.number),
+        "title": _field(ticket.title),
+        "status": _field(ticket.status),
+        "due_date": _field(ticket.due_date),
+        "assignee_name": _field(ticket.assignee_name),
     }
+
+
+def _field(value: str | None) -> str | None:
+    return None if value is None else printable(value)[:MAX_TITLE_CHARS]
 
 
 def _outcome(kind: Kind, **fields: Any) -> ToolOutcome:

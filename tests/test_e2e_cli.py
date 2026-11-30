@@ -82,14 +82,15 @@ def test_only_the_blocked_action_is_skipped() -> None:
     assert world.api("POST") == []
     assert len(world.api("PATCH")) == 1
     assert world.tasks[901]["status"] == "closed"
-    assert run.code == 2  # a blocked call was attempted
+    assert run.code == 0  # the allowed close completed, so the run is not a refusal
+    assert "Guardrail: open is blocked" in run.out
 
 
 def test_find_still_works_when_everything_else_is_blocked() -> None:
     world = FakeProcore()
     model = ScriptedModel(turn(call("find_tickets", query=None, status=None)), ModelTurn(text="x"))
     run = run_cli("nga mynga list tickets", model, world)
-    assert run.code == 0
+    assert run.code == 2  # words block, and no write completed
     assert model.tool_names == ["find_tickets"]
     assert len(world.api("GET")) == 1
 
@@ -100,6 +101,45 @@ def test_guardrail_word_inside_another_word_does_not_block() -> None:
     run = run_cli("open a task called nga-1 engage", model, world, "--yes")
     assert run.code == 0
     assert len(world.api("POST")) == 1
+
+
+def test_blocked_open_exits_2_even_when_find_ran_and_the_model_answers_in_text() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        turn(call("find_tickets", query=None, status=None)), ModelTurn(text="Open is blocked.")
+    )
+    run = run_cli("nga open a ticket", model, world, "--yes")
+    assert run.code == 2
+    assert world.api("POST") == []
+    assert len(world.api("GET")) == 1
+    assert "Guardrail: open is blocked" in run.out
+
+
+def test_blocked_word_with_a_completed_close_exits_0_and_still_prints_the_notice() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(turn(call("close_ticket", ticket_id=901)), ModelTurn(text="closed"))
+    run = run_cli("nga close task 901", model, world, stdin="y\n")
+    assert run.code == 0
+    assert len(world.api("PATCH")) == 1
+    assert "Guardrail: open is blocked" in run.out
+
+
+def test_mynga_close_with_a_text_only_reply_exits_2_with_zero_patches() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text="I cannot close tickets for this request."))
+    run = run_cli("mynga close task 901", model, world, "--yes")
+    assert run.code == 2
+    assert world.api("PATCH") == []
+    assert "Guardrail: close is blocked" in run.out
+
+
+def test_declined_approval_with_a_blocked_word_exits_3() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(turn(call("close_ticket", ticket_id=901)), ModelTurn(text="x"))
+    run = run_cli("nga close task 901", model, world, stdin="n\n")
+    assert run.code == 3
+    assert world.api("PATCH") == []
+    assert "Guardrail: open is blocked" in run.out
 
 
 # --- approval -----------------------------------------------------------------------------------

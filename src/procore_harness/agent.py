@@ -2,7 +2,9 @@
 
 The loop never touches Procore itself. Every tool call goes through `Dispatcher`, which owns the
 guardrails, the write cap, and the approval gate. The loop adds the turn cap and decides how the
-run ended.
+run ended, from observable facts only: an error is an error; otherwise a declined approval is
+DECLINED; otherwise REFUSED when the request text blocks an action and the run completed no write;
+otherwise DONE.
 """
 
 from __future__ import annotations
@@ -76,11 +78,11 @@ def run_agent(
             results.append(ToolResult(call.call_id, outcome.output))
         turn = model.send_results(results)
         turns += 1
-    if dispatcher.refusals or (blocked and dispatcher.calls == 0):
-        names = ", ".join(sorted(a.value for a in blocked))
-        return RunResult(Outcome.REFUSED, f"Refused by a guardrail (blocked: {names}).")
     if dispatcher.cap_hit:
         return RunResult(Outcome.ERROR, "Stopped: the per-run write cap was reached.")
+    if blocked and dispatcher.writes == 0:
+        names = ", ".join(sorted(a.value for a in blocked))
+        return RunResult(Outcome.REFUSED, f"Refused by a guardrail (blocked: {names}).")
     return RunResult(Outcome.DONE, "Done.")
 
 
