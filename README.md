@@ -9,6 +9,18 @@ It runs against Procore's Developer Sandbox only.
 2. Run `uv sync`.
 3. Copy `.env.example` to `.env` and fill in your sandbox credentials.
 
+## Run
+
+```
+uv run procore-harness "<request>" [--project-id N] [--yes] [--dry-run]
+```
+
+The agent can find, open, and close Tasks, and nothing else.
+Set `OPENAI_API_KEY` in `.env`; `PROCORE_HARNESS_MODEL` picks the model.
+Before every open and close, the exact planned call is shown and you answer y/N; the default is No, and a non-interactive run without `--yes` counts as No.
+`--dry-run` prints the planned calls and sends no write.
+Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
+
 ## Develop
 
 - Tests: `uv run pytest`
