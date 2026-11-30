@@ -1,0 +1,160 @@
+"""Command line entry point: procore-harness "<request>" [--project-id N] [--yes] [--dry-run].
+
+Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
+Exit 2 means the request text contains a guardrail word and the run completed no write; the
+blocked actions are always named in a notice, whatever the exit code.
+Everything the run needs from outside (environment, streams, HTTP client, model) can be injected
+so tests drive the real entry point offline.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import NoReturn, TextIO
+
+import httpx
+from dotenv import dotenv_values
+from openai import OpenAI
+
+from procore_harness.agent import Outcome, run_agent
+from procore_harness.approval import ConsoleApprover
+from procore_harness.config import ConfigError, Settings, load_settings
+from procore_harness.guardrails import blocked_actions
+from procore_harness.model import Model, OpenAIResponsesModel
+from procore_harness.procore import (
+    AuthError,
+    ProcoreAPIError,
+    ProcoreClient,
+    TaskItems,
+    TaskParseError,
+    TokenProvider,
+)
+from procore_harness.tools import Dispatcher, WriteFailedError
+
+EXIT_DONE = 0
+EXIT_ERROR = 1
+EXIT_REFUSED = 2
+EXIT_DECLINED = 3
+HTTP_TIMEOUT_SECONDS = 30.0
+
+_EXIT_OF = {
+    Outcome.DONE: EXIT_DONE,
+    Outcome.ERROR: EXIT_ERROR,
+    Outcome.REFUSED: EXIT_REFUSED,
+    Outcome.DECLINED: EXIT_DECLINED,
+}
+
+
+class _UsageError(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        # argparse would exit 2, which here means "refused by a guardrail".
+        raise _UsageError(message)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="procore-harness",
+        description="Open and close Procore Tasks in the Developer Sandbox with an AI agent.",
+        epilog=(
+            "Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error. "
+            "2 means the request contains a guardrail word and no write was completed."
+        ),
+    )
+    parser.add_argument("request", help="what you want done, in plain words")
+    parser.add_argument("--project-id", help="Procore project id (default: PROCORE_PROJECT_ID)")
+    parser.add_argument("--yes", action="store_true", help="approve every write without asking")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print the planned calls; send no write"
+    )
+    return parser
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+    interactive: bool | None = None,
+    http: httpx.Client | None = None,
+    model: Model | None = None,
+) -> int:
+    """Run one request and return the exit code."""
+    stdin = stdin or sys.stdin
+    stdout = stdout or sys.stdout
+    stderr = stderr or sys.stderr
+    if interactive is None:
+        interactive = stdin.isatty()
+    try:
+        args = _build_parser().parse_args(argv)
+    except _UsageError as exc:
+        print(f"procore-harness: {exc}", file=stderr)
+        return EXIT_ERROR
+    except SystemExit as exc:  # --help
+        return int(exc.code or 0)
+
+    request: str = args.request
+    blocked = blocked_actions(request)
+    try:
+        settings = load_settings(env)
+        project_id = _project_id(args.project_id, settings)
+        if model is None:
+            model = OpenAIResponsesModel(OpenAI(api_key=_openai_api_key(env)), settings.model)
+    except (ConfigError, ValueError) as exc:
+        print(f"procore-harness: {exc}", file=stderr)
+        return EXIT_ERROR
+    for action in sorted(blocked, key=lambda a: a.value):
+        print(f"Guardrail: {action.value} is blocked for this request.", file=stdout)
+
+    own_http = http is None
+    client = http or httpx.Client(timeout=HTTP_TIMEOUT_SECONDS)
+    try:
+        procore = ProcoreClient(settings, client, TokenProvider(settings, client))
+        dispatcher = Dispatcher(
+            TaskItems(procore, project_id),
+            project_id,
+            blocked=blocked,
+            approver=ConsoleApprover(stdin, stdout, interactive=interactive, assume_yes=args.yes),
+            dry_run=args.dry_run,
+            out=stdout,
+        )
+        result = run_agent(model, request, dispatcher, blocked, stdout)
+    except (AuthError, ProcoreAPIError, TaskParseError, WriteFailedError, httpx.HTTPError) as exc:
+        print(f"procore-harness: error: {exc}", file=stderr)
+        return EXIT_ERROR
+    except Exception as exc:  # the model provider raises its own error types
+        print(f"procore-harness: error: {type(exc).__name__}: {exc}", file=stderr)
+        return EXIT_ERROR
+    finally:
+        if own_http:
+            client.close()
+    print(result.message, file=stdout)
+    return _EXIT_OF[result.outcome]
+
+
+def _project_id(flag: str | None, settings: Settings) -> str:
+    project_id = (flag if flag is not None else settings.project_id).strip()
+    if not project_id.isascii() or not project_id.isdigit():
+        raise ValueError("--project-id must be a number.")
+    return project_id
+
+
+def _openai_api_key(env: Mapping[str, str] | None) -> str:
+    if env is None:
+        env = {
+            **{k: v for k, v in dotenv_values(Path(".env")).items() if v is not None},
+            **os.environ,
+        }
+    key = env.get("OPENAI_API_KEY", "").strip()
+    if not key:
+        raise ConfigError("OPENAI_API_KEY is required but missing or empty.")
+    return key

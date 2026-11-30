@@ -2,4 +2,7 @@
 
 
 def main() -> None:
-    print("procore-harness: nothing to run yet.")
+    """The `procore-harness` console script: run the CLI and exit with its code."""
+    from procore_harness.cli import main as run
+
+    raise SystemExit(run())

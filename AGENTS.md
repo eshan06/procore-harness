@@ -48,7 +48,6 @@ These are enforced in code, never only in a prompt.
 - Closing an RFI needs Admin on the RFIs tool, or "Act as RFI Manager" plus being that RFI's manager or creator; the creator path applies to Standard users only.
 - Client Credentials (DMSA) needs an app version with both User Level Authentication and Service Account Authentication.
 - Rate limits are an hourly cap and a 10-second spike cap; on HTTP 429 wait until `X-Rate-Limit-Reset`, and on 503 honor `Retry-After`.
-- Claude Opus 5.5 and Sonnet 5.5 reject forced `tool_choice` ("any" or "tool"); use "auto" with strict tools.
 - Reference: https://developers.procore.com/reference/rest
 
 ## Rules
