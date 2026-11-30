@@ -183,6 +183,19 @@ class Dispatcher:
         self.opened: list[TaskItem] = [] if opened is None else opened
         self.closed_ids: list[int] = [] if closed_ids is None else closed_ids
 
+    @property
+    def blocked(self) -> frozenset[Action]:
+        return self._blocked
+
+    def block(self, actions: frozenset[Action]) -> frozenset[Action]:
+        """Add actions to the blocked set for the rest of the run; returns the newly blocked ones.
+
+        There is no way to remove one: a block never lifts within a run.
+        """
+        added = actions - self._blocked
+        self._blocked = self._blocked | actions
+        return added
+
     def specs(self) -> list[ToolSpec]:
         """The tools to offer: a blocked action's tool is left out entirely."""
         return [

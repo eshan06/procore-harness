@@ -365,3 +365,134 @@ def test_off_topic_request_prints_the_fixed_reply_with_zero_procore_requests() -
     assert run.code == 0
     assert OUT_OF_SCOPE_REPLY in run.out
     assert world.requests == []
+
+
+# --- follow-up replies: a question from the agent gets the person's answer in the same run ------
+
+QUESTION = "Would you like me to close the house painting task in Procore?"
+
+
+def test_the_instructions_tell_the_agent_to_act_directly_when_the_task_is_clear() -> None:
+    text = " ".join(INSTRUCTIONS.split())
+    assert "call the tool directly" in text
+    assert "Do not ask" in text
+    assert "Ask a question only when you cannot tell which task is meant" in text
+    # The close-by-id and read-by-id wording stays.
+    assert "that read is not a search" in text
+
+
+def test_a_question_then_a_reply_closes_the_task_once() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        ModelTurn(text=QUESTION),
+        turn(call("close_ticket", ticket_id=901)),
+        ModelTurn(text="Closed it."),
+    )
+    run = run_cli("I finished the scaffold tags", model, world, stdin="yes please\ny\n")
+    assert run.code == 0
+    assert model.messages == ["yes please"]
+    assert len(world.api("PATCH")) == 1
+    assert world.tasks[901]["status"] == "closed"
+    assert run.out.count("Send this call? [y/N]") == 1
+    assert QUESTION in run.out
+
+
+def test_a_question_then_an_empty_reply_ends_with_exit_0_and_no_writes() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text=QUESTION))
+    run = run_cli("I finished the scaffold tags", model, world, stdin="\n")
+    assert run.code == 0
+    assert model.messages == []
+    assert world.api("PATCH") == [] and world.api("POST") == []
+    assert run.out.rstrip().endswith("Done.")
+
+
+def test_a_question_then_end_of_input_ends_the_run() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text=QUESTION))
+    run = run_cli("I finished the scaffold tags", model, world, stdin="")
+    assert run.code == 0
+    assert model.messages == []
+
+
+def test_a_reply_with_mynga_blocks_the_close_that_follows() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        ModelTurn(text=QUESTION),
+        turn(call("close_ticket", ticket_id=901)),
+        ModelTurn(text="Close is blocked."),
+    )
+    run = run_cli("I finished the scaffold tags", model, world, stdin="yes mynga\n")
+    assert run.code == 2
+    assert world.requests == []  # no PATCH, and no read by id either
+    assert model.message_tools == [["find_tickets", "open_ticket"]]
+    assert json.loads(model.results[0][0].output)["ok"] is False
+    assert "Guardrail: close is blocked for the rest of this run." in run.out
+
+
+def test_a_block_added_by_a_reply_stays_for_the_rest_of_the_run() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        ModelTurn(text="Which task?"),
+        ModelTurn(text="Sure?"),
+        turn(call("close_ticket", ticket_id=901)),
+        ModelTurn(text="x"),
+    )
+    run = run_cli("close something", model, world, stdin="mynga\nplease close 901\n")
+    assert run.code == 2
+    assert world.api("PATCH") == []
+    assert model.message_tools == [["find_tickets", "open_ticket"]] * 2
+
+
+def test_a_reply_with_nga_blocks_open_and_close_still_works() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        ModelTurn(text="Which task?"),
+        turn(call("open_ticket", title="x")),
+        turn(call("close_ticket", ticket_id=901)),
+        ModelTurn(text="done"),
+    )
+    run = run_cli("do the thing", model, world, stdin="nga 901\ny\n")
+    assert run.code == 0
+    assert world.api("POST") == []
+    assert len(world.api("PATCH")) == 1
+    assert model.message_tools == [["find_tickets", "close_ticket"]]
+
+
+def test_a_reply_that_merely_contains_a_guardrail_word_inside_another_word_does_not_block() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text="Which one?"), ModelTurn(text="ok"))
+    run = run_cli("close it", model, world, stdin="engage nga-1\n")
+    assert run.code == 0
+    assert model.message_tools == [["find_tickets", "open_ticket", "close_ticket"]]
+    assert "Guardrail" not in run.out
+
+
+def test_a_statement_that_does_not_end_with_a_question_mark_never_prompts() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text="Closed it."))
+    run = run_cli("close 903", model, world, stdin="more\n")
+    assert run.code == 0
+    assert "Your reply" not in run.out
+    assert model.messages == []
+
+
+def test_yes_and_non_interactive_runs_never_prompt_for_a_reply() -> None:
+    for flags, interactive in ((("--yes",), True), ((), False)):
+        world = FakeProcore()
+        model = ScriptedModel(ModelTurn(text=QUESTION), ModelTurn(text="never reached"))
+        run = run_cli("x", model, world, *flags, stdin="yes\n", interactive=interactive)
+        assert run.code == 0
+        assert model.messages == []
+        assert model.turns == 1
+        assert "Your reply" not in run.out
+
+
+def test_follow_ups_count_toward_the_turn_cap() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text="Which one?"), repeat_last=True)
+    run = run_cli("close something", model, world, stdin="this one\n" * 20)
+    assert run.code == 1
+    assert model.turns == 8
+    assert len(model.messages) == 7
+    assert "all 8 turns" in run.out

@@ -86,3 +86,40 @@ def test_adapter_sends_strict_tools_and_chains_with_previous_response_id() -> No
     assert two["input"] == [
         {"type": "function_call_output", "call_id": "call_9", "output": '{"ok": true}'}
     ]
+
+
+def test_adapter_sends_a_reply_as_a_user_message_in_the_same_conversation() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def answer(response_id: str, text: str) -> httpx2.Response:
+        return response(
+            [
+                {
+                    "type": "message",
+                    "id": "msg",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}],
+                }
+            ],
+            response_id,
+        )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return answer(f"resp_{len(sent)}", "Close it?" if len(sent) == 1 else "ok")
+
+    client = OpenAI(
+        api_key="sk-test", http_client=httpx2.Client(transport=httpx2.MockTransport(handler))
+    )
+    model = OpenAIResponsesModel(client, "the-model")
+    specs = list(tool_specs().values())
+    model.start("I finished", instructions="be careful", tools=specs)
+    model.send_message("yes", tools=specs[:2])
+
+    one, two = sent
+    assert two["previous_response_id"] == "resp_1"
+    assert two["input"] == [{"role": "user", "content": "yes"}]
+    assert two["instructions"] == "be careful"
+    assert [t["name"] for t in two["tools"]] == ["find_tickets", "open_ticket"]
+    assert len(one["tools"]) == 3
