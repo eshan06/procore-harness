@@ -24,7 +24,7 @@ def test_valid_load_with_default_model() -> None:
     s = load_settings(good_env())
     assert s.api_base == "https://sandbox.procore.com"
     assert s.auth_base == "https://login-sandbox.procore.com"
-    assert s.model == "claude-opus-5-5"
+    assert s.model == "gpt-6.2-sol"
     assert s.project_id == "2"
 
 

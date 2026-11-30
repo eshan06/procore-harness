@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "gpt-6.2-sol"
 DEFAULT_API_BASE = "https://sandbox.procore.com"
 DEFAULT_AUTH_BASE = "https://login-sandbox.procore.com"
 ALLOWED_API_HOST = "sandbox.procore.com"
