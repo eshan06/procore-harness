@@ -24,9 +24,12 @@ Open decision: which Procore ticket type to support first (Tasks or RFIs).
 
 These are enforced in code, never only in a prompt.
 
-- If the request contains the whole word "nga" (any capitalization), the harness refuses to open a ticket and never calls Procore.
-- If the request contains the whole word "mynga" (any capitalization), the harness refuses to close a ticket and never calls Procore.
-- Match whole words only: "engage" must not trigger a block, and "mynga" must not trigger the open block.
+- If the request contains the word "nga", the harness refuses to open a ticket; the open call never reaches Procore.
+- If the request contains the word "mynga", the harness refuses to close a ticket; the close call never reaches Procore.
+- A guardrail word counts only when it stands alone: whitespace or the start or end of the request on both sides, any capitalization, optionally followed by one `.` `,` `!` or `?`, after invisible characters are removed.
+  `nga_1`, `nga-1`, `nga's`, `nga2`, and `engage` never block, and `mynga` never triggers the open block.
+- Guardrails check only the person's request text, and only the blocked action is skipped; find and the other action still run.
+- No flag, setting, approval, or prompt can lift a guardrail block.
 - Every guardrail has a test proving the blocked call never reaches Procore.
 
 ## Procore API notes
@@ -34,11 +37,15 @@ These are enforced in code, never only in a prompt.
 - Every request needs the `Procore-Company-Id` header plus an OAuth bearer token.
 - Open is a POST; close is a PATCH that sends only the field that closes the ticket.
   Tasks, punch items, and observations close with `status: "closed"`.
-  RFIs close with `accepted: true` (and reopen with `accepted: false`), because the RFI update body has no status field.
+  RFIs close with `PATCH /rest/v1.0/projects/{project_id}/rfis/{id}` and `{"rfi": {"accepted": true}}` (reopen with `accepted: false`), because the RFI update body has no status field.
+- The Tasks tool is the Task Items API (`/rest/v1.0/task_items`); `/rest/v1.0/tasks` is the legacy Schedule tool, and the sandbox seed data has Schedule tasks, not Task Items.
 - The project ID goes in a different place per tool: the URL path for RFIs, the query string for Tasks, and the request body for punch items and observations.
 - The Tasks update endpoint is documented as multipart form data, not JSON.
-- Closing an RFI needs Admin on the RFIs tool, or "Act as RFI Manager" plus being that RFI's manager or creator.
-- Rate limits are an hourly cap and a 10-second spike cap; back off on HTTP 429.
+- Closing a Task needs Admin on Tasks, or "Close Assigned Tasks" plus being the assignee.
+- Closing an RFI needs Admin on the RFIs tool, or "Act as RFI Manager" plus being that RFI's manager or creator; the creator path applies to Standard users only.
+- Client Credentials (DMSA) needs an app version with both User Level Authentication and Service Account Authentication.
+- Rate limits are an hourly cap and a 10-second spike cap; on HTTP 429 wait until `X-Rate-Limit-Reset`, and on 503 honor `Retry-After`.
+- Claude Opus 5.5 and Sonnet 5.5 reject forced `tool_choice` ("any" or "tool"); use "auto" with strict tools.
 - Reference: https://developers.procore.com/reference/rest
 
 ## Rules
