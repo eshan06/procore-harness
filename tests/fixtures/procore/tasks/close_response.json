@@ -1,0 +1,16 @@
+{
+  "id": 904,
+  "number": "T-4",
+  "title": "[procore-harness live fixture0] Example task",
+  "description": "Synthetic fixture task.",
+  "description_rich_text": "<p>Synthetic fixture task.</p>",
+  "status": "closed",
+  "created_at": "2026-01-05T15:04:05Z",
+  "due_date": null,
+  "date_notified": null,
+  "private": false,
+  "task_item_category": null,
+  "assignee": null,
+  "assignees": [],
+  "distribution_members": []
+}
