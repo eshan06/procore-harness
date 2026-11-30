@@ -28,7 +28,7 @@ These are enforced in code, never only in a prompt.
 - If the request contains the word "mynga", the harness refuses to close a ticket; the close call never reaches Procore.
 - A guardrail word counts only when it stands alone: whitespace or the start or end of the request on both sides, any capitalization, optionally followed by one `.` `,` `!` or `?`, after invisible characters are removed.
   `nga_1`, `nga-1`, `nga's`, `nga2`, and `engage` never block, and `mynga` never triggers the open block.
-- Guardrails check only the person's request text, and only the blocked action is skipped; find and the other action still run.
+- Guardrails check the person's request text and any follow-up replies in the same run, and a block never lifts within a run; only the blocked action is skipped, and find and the other action still run.
 - No flag, setting, approval, or prompt can lift a guardrail block.
 - Every guardrail has a test proving the blocked call never reaches Procore.
 

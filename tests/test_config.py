@@ -140,3 +140,11 @@ def test_env_file_cannot_smuggle_production(
         monkeypatch.delenv(key, raising=False)
     with pytest.raises(ConfigError, match="PROCORE_API_BASE"):
         load_settings(env_file=env_file)
+
+
+def test_a_project_id_argument_replaces_the_environment_variable_and_makes_it_optional() -> None:
+    env = {k: v for k, v in good_env().items() if k != "PROCORE_PROJECT_ID"}
+    assert load_settings(env, project_id="9").project_id == "9"
+    assert load_settings(good_env(), project_id="9").project_id == "9"
+    with pytest.raises(ConfigError, match="PROCORE_PROJECT_ID"):
+        load_settings(env)

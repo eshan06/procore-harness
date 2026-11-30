@@ -64,6 +64,7 @@ class FakeProcore:
     next_id: int = 904
     fail_create: bool = False
     listed: set[int] = field(default_factory=lambda: {901, 902, 903})
+    paging_headers: bool = True  # send Total and Per-Page like Procore; off to test a bare list
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self._handle))
@@ -85,7 +86,15 @@ class FakeProcore:
                 for i, t in self.tasks.items()
                 if i in self.listed and query in t["title"].casefold()
             ]
-            return httpx.Response(200, json=found)
+            total = len(found)
+            per_page = int(request.url.params.get("per_page", total or 1))
+            page = int(request.url.params.get("page", 1))
+            headers = (
+                {"Total": str(total), "Per-Page": str(per_page)} if self.paging_headers else {}
+            )
+            return httpx.Response(
+                200, json=found[(page - 1) * per_page : page * per_page], headers=headers
+            )
         if request.method == "GET":
             assert task_id is not None
             if task_id not in self.tasks:

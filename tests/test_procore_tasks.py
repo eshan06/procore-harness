@@ -2,9 +2,11 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from fake_world import ENV
 
 from procore_harness.config import load_settings
 from procore_harness.procore import (
@@ -256,3 +258,52 @@ def test_fixtures_only_use_example_com_emails() -> None:
     for path in files:
         for domain in email.findall(path.read_text()):
             assert domain.lower() == "example.com", f"{path.name} has a non-example.com email"
+
+
+# --- review fixes: find_page says whether more matches exist ------------------------------------
+
+
+def _paged_items(n: int) -> list[dict[str, Any]]:
+    return [{"id": i, "title": f"T{i}", "status": "initiated"} for i in range(1, n + 1)]
+
+
+def _tasks_with(response: httpx.Response) -> TaskItems:
+    settings = load_settings(ENV)
+    http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: (
+                httpx.Response(200, json={"access_token": "t", "expires_in": 5400})
+                if request.url.path == "/oauth/token"
+                else response
+            )
+        )
+    )
+    return TaskItems(ProcoreClient(settings, http, TokenProvider(settings, http)), "7")
+
+
+def test_find_page_uses_the_total_header() -> None:
+    more = _tasks_with(httpx.Response(200, json=_paged_items(2), headers={"Total": "5"}))
+    page = more.find_page(per_page=2)
+    assert (page.has_more, page.total, len(page.tickets)) == (True, 5, 2)
+    exact = _tasks_with(httpx.Response(200, json=_paged_items(2), headers={"Total": "2"}))
+    assert exact.find_page(per_page=2).has_more is False
+    last = _tasks_with(httpx.Response(200, json=_paged_items(1), headers={"Total": "5"}))
+    assert last.find_page(page=3, per_page=2).has_more is False
+
+
+def test_find_page_uses_the_link_header() -> None:
+    link = '<https://sandbox.procore.com/rest/v1.0/task_items?page=2>; rel="next"'
+    page = _tasks_with(httpx.Response(200, json=_paged_items(2), headers={"Link": link})).find_page(
+        per_page=2
+    )
+    assert page.has_more is True and page.total is None
+
+
+def test_find_page_without_headers_treats_a_full_page_as_possibly_cut_off() -> None:
+    assert _tasks_with(httpx.Response(200, json=_paged_items(2))).find_page(per_page=2).has_more
+    assert not _tasks_with(httpx.Response(200, json=_paged_items(1))).find_page(per_page=2).has_more
+
+
+def test_find_still_returns_just_the_tickets() -> None:
+    found = _tasks_with(httpx.Response(200, json=_paged_items(2))).find(per_page=2)
+    assert [t.id for t in found] == [1, 2]

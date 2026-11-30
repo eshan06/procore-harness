@@ -67,6 +67,7 @@ class TokenProvider:
                     "client_secret": self._settings.client_secret,
                 },
                 headers={"Accept": "application/json"},
+                follow_redirects=False,  # a 307 would re-post the client secret to a new host
             )
         except httpx.HTTPError as exc:
             # Only the exception type is kept, so nothing from the request can leak.

@@ -22,6 +22,7 @@ from procore_harness.tools import Dispatcher, Kind
 DEFAULT_TURN_CAP = 8
 OUT_OF_SCOPE_REPLY = "I can only find, open, and close Procore Tasks."
 _SHOW_LIMIT = 3000
+MODEL_LABEL = "agent> "
 
 INSTRUCTIONS = f"""\
 You are a ticket assistant for Procore Tasks in a Procore Developer Sandbox project.
@@ -96,9 +97,10 @@ def run_agent(
         results: list[ToolResult] = []
         for call in turn.tool_calls:
             outcome = dispatcher.dispatch(call.name, call.arguments)
-            print(f"[{call.name}] {outcome.kind.value}", file=out)
+            print(f"[{printable(call.name)}] {outcome.kind.value}", file=out)
             if outcome.kind is Kind.DECLINED:
-                return RunResult(Outcome.DECLINED, "Declined at approval; nothing was sent.")
+                # Earlier writes in this run may have been sent; the CLI lists what was written.
+                return RunResult(Outcome.DECLINED, "Declined at approval; that call was not sent.")
             results.append(ToolResult(call.call_id, outcome.output))
         turn = model.send_results(results)
         turns += 1
@@ -112,5 +114,7 @@ def run_agent(
 
 
 def _say(turn: ModelTurn, out: TextIO) -> None:
+    """Print the model's text, every line labeled so it cannot pass for a harness status line."""
     if turn.text.strip():
-        print(printable(turn.text.strip(), keep_newlines=True)[:_SHOW_LIMIT], file=out)
+        shown = printable(turn.text.strip(), keep_newlines=True)[:_SHOW_LIMIT]
+        print("\n".join(f"{MODEL_LABEL}{line}" for line in shown.split("\n")), file=out)

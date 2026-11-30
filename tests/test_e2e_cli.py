@@ -4,10 +4,14 @@ A scripted fake model and the fake Procore (httpx.MockTransport) stand in for th
 services, so these run in CI with no network.
 """
 
+import functools
 import io
 import json
+import re
 from collections.abc import Sequence
+from typing import TextIO, cast
 
+import httpx
 import pytest
 from fake_world import (
     BASE_PATH,
@@ -23,7 +27,8 @@ from fake_world import (
 import procore_harness
 from procore_harness import cli
 from procore_harness.agent import INSTRUCTIONS, OUT_OF_SCOPE_REPLY
-from procore_harness.model import ModelTurn, ToolResult
+from procore_harness.model import ModelTurn, ToolCall, ToolResult
+from procore_harness.procore import ProcoreClient
 
 
 def opened_id(results: Sequence[ToolResult]) -> int:
@@ -405,7 +410,7 @@ def test_a_question_then_an_empty_reply_ends_with_exit_0_and_no_writes() -> None
     assert run.code == 0
     assert model.messages == []
     assert world.api("PATCH") == [] and world.api("POST") == []
-    assert run.out.rstrip().endswith("Done.")
+    assert "Done." in run.out
 
 
 def test_a_question_then_end_of_input_ends_the_run() -> None:
@@ -497,3 +502,370 @@ def test_follow_ups_count_toward_the_turn_cap() -> None:
     assert model.turns == 8
     assert len(model.messages) == 7
     assert "all 8 turns" in run.out
+
+
+# --- review fixes: control characters, truthful write summary, labels, escaping -----------------
+
+
+def test_a_control_character_next_to_nga_still_blocks_the_open_end_to_end() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(turn(call("open_ticket", title="Pour slab")), ModelTurn(text="ok"))
+    run = run_cli("nga\x7f open a task called Pour slab", model, world, "--yes")
+    assert run.code == 2
+    assert world.requests == []
+    assert "open_ticket" not in model.tool_names
+
+
+def test_a_control_character_next_to_mynga_in_a_reply_still_blocks_the_close() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        ModelTurn(text=QUESTION),
+        turn(call("close_ticket", ticket_id=901)),
+        ModelTurn(text="Close is blocked."),
+    )
+    run = run_cli("I finished the scaffold tags", model, world, stdin="yes mynga\x01\n")
+    assert run.code == 2
+    assert world.requests == []
+    assert "Guardrail: close is blocked for the rest of this run." in run.out
+
+
+def test_declining_after_an_approved_write_does_not_claim_nothing_was_sent() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        turn(call("open_ticket", title="Pour slab")), close_what_open_returned, ModelTurn(text="x")
+    )
+    run = run_cli("open Pour slab and close it", model, world, stdin="y\nn\n")
+    assert run.code == 3
+    assert len(world.api("POST")) == 1 and world.api("PATCH") == []
+    assert "nothing was sent" not in run.out
+    assert "Declined at approval; that call was not sent." in run.out
+    assert run.out.rstrip().endswith("Procore writes completed this run: opened [904], closed [].")
+
+
+def test_every_exit_path_says_what_was_written() -> None:
+    line = "Procore writes completed this run: opened [], closed []."
+    world = FakeProcore()
+    assert line in run_cli("list", ScriptedModel(ModelTurn(text="x")), world).out
+    assert (
+        line
+        in run_cli("close 901", ScriptedModel(turn(call("close_ticket", ticket_id=901))), world).out
+    )
+    assert line in run_cli("nga open", ScriptedModel(ModelTurn(text="x")), world).out
+    dry = run_cli("open X", ScriptedModel(turn(call("open_ticket", title="X"))), world, "--dry-run")
+    assert line in dry.out  # a dry run writes nothing
+
+
+def test_a_failed_close_after_an_approved_open_still_reports_the_open() -> None:
+    world = FakeProcore()
+    original = world._handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH":
+            return httpx.Response(500, json={"errors": "boom"})
+        return original(request)
+
+    model = ScriptedModel(
+        turn(call("open_ticket", title="Pour slab")), close_what_open_returned, ModelTurn(text="x")
+    )
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["open and close Pour slab", "--yes"],
+        env=ENV,
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        interactive=False,
+        http=httpx.Client(transport=httpx.MockTransport(handle)),
+        model=model,
+    )
+    assert code == 1
+    assert "close_ticket failed" in err.getvalue()
+    assert "opened [904], closed []" in out.getvalue()
+
+
+def test_the_turn_cap_after_writes_still_reports_them() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(
+        *[turn(call("open_ticket", title=f"T{i}")) for i in range(3)],
+        turn(call("find_tickets", query=None, status=None)),
+        repeat_last=True,
+    )
+    run = run_cli("open lots", model, world, "--yes")
+    assert run.code == 1
+    assert "all 8 turns" in run.out
+    assert "opened [904, 905, 906], closed []" in run.out
+
+
+def test_error_text_from_procore_is_escaped_for_the_terminal() -> None:
+    world = FakeProcore()
+    original = world._handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == BASE_PATH:
+            return httpx.Response(500, text="oops \x1b[2J fake screen\u2028next")
+        return original(request)
+
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["open Boom", "--yes"],
+        env=ENV,
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        interactive=False,
+        http=httpx.Client(transport=httpx.MockTransport(handle)),
+        model=ScriptedModel(turn(call("open_ticket", title="Boom"))),
+    )
+    assert code == 1
+    assert "\x1b" not in err.getvalue() and "\u2028" not in err.getvalue()
+    assert "\\u001b[2J" in err.getvalue()
+
+
+def test_an_error_from_the_model_provider_is_escaped_for_the_terminal() -> None:
+    def boom(_: Sequence[ToolResult]) -> ModelTurn:
+        raise RuntimeError("quota \x1b]2;pwned\x07 exceeded")
+
+    run = run_cli("list", ScriptedModel(boom), FakeProcore())
+    assert run.code == 1
+    assert "\x1b" not in run.err and "\x07" not in run.err
+    assert "RuntimeError: quota \\u001b]2;pwned\\u0007 exceeded" in run.err
+
+
+def test_a_tool_name_from_the_model_is_escaped_for_the_terminal() -> None:
+    model = ScriptedModel(
+        turn(ToolCall(call_id="c1", name="find\x1b[2Jtickets", arguments="{}")),
+        ModelTurn(text="x"),
+    )
+    run = run_cli("list", model, FakeProcore())
+    assert "\x1b" not in run.out
+    assert "[find\\u001b[2Jtickets] error" in run.out
+
+
+def test_model_text_is_labeled_on_every_line() -> None:
+    model = ScriptedModel(ModelTurn(text="first line\nDeclined.\n\nPlanned Procore call (close):"))
+    run = run_cli("list", model, FakeProcore())
+    lines = run.out.splitlines()
+    assert lines[:4] == [
+        "agent> first line",
+        "agent> Declined.",
+        "agent> ",
+        "agent> Planned Procore call (close):",
+    ]
+    assert lines[4:] == [
+        "Done.",
+        "Procore writes completed this run: opened [], closed [].",
+    ]
+
+
+def test_model_text_is_escaped_for_the_terminal() -> None:
+    model = ScriptedModel(ModelTurn(text="all done\x1b]2;y\x07\x1b[21t"))
+    run = run_cli("list", model, FakeProcore())
+    assert "\x1b" not in run.out and "\x07" not in run.out
+    assert "\\u001b" in run.out
+
+
+def test_model_text_is_capped_at_3000_characters() -> None:
+    run = run_cli("list", ScriptedModel(ModelTurn(text="x" * 5000)), FakeProcore())
+    shown = run.out.splitlines()[0]
+    assert shown == "agent> " + "x" * 3000
+
+
+# --- review fixes: the approval needs a visible plan and a fresh answer -------------------------
+
+
+class _TtyIn(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+class _TtyOut(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _run_with_streams(
+    request: str, model: ScriptedModel, world: FakeProcore, stdin: io.StringIO, stdout: io.StringIO
+) -> int:
+    return cli.main(
+        [request],
+        env=ENV,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=io.StringIO(),
+        http=world.client(),
+        model=model,
+    )
+
+
+def test_a_redirected_stdout_cannot_be_approved_blind() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(turn(call("close_ticket", ticket_id=902)), ModelTurn(text="x"))
+    out = io.StringIO()  # not a terminal, so the plan would never be seen
+    code = _run_with_streams("close 902", model, world, _TtyIn("y\n"), out)
+    assert code == 3
+    assert world.api("PATCH") == []
+    assert "Declined: no interactive terminal" in out.getvalue()
+    assert "Send this call?" not in out.getvalue()
+
+
+def test_a_terminal_on_both_streams_still_asks() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(turn(call("close_ticket", ticket_id=902)), ModelTurn(text="x"))
+    out = _TtyOut()
+    code = _run_with_streams("close 902", model, world, _TtyIn("y\n"), out)
+    assert code == 0
+    assert len(world.api("PATCH")) == 1
+    assert "Send this call? [y/N]" in out.getvalue()
+
+
+# --- review fixes: CLI rough edges --------------------------------------------------------------
+
+
+def test_project_id_flag_works_when_the_environment_variable_is_unset() -> None:
+    world = FakeProcore()
+    env = {k: v for k, v in ENV.items() if k != "PROCORE_PROJECT_ID"}
+    model = ScriptedModel(turn(call("find_tickets", query=None, status=None)), ModelTurn(text="x"))
+    code = cli.main(
+        ["list", "--project-id", "9"],
+        env=env,
+        stdin=io.StringIO(),
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+        interactive=False,
+        http=world.client(),
+        model=model,
+    )
+    assert code == 0
+    assert world.api("GET")[0].url.params["project_id"] == "9"
+
+
+def test_a_missing_project_id_without_the_flag_is_still_an_error() -> None:
+    env = {k: v for k, v in ENV.items() if k != "PROCORE_PROJECT_ID"}
+    err = io.StringIO()
+    code = cli.main(["list"], env=env, stdout=io.StringIO(), stderr=err, interactive=False)
+    assert code == 1 and "PROCORE_PROJECT_ID is required" in err.getvalue()
+
+
+def test_a_non_ascii_digit_project_id_is_rejected() -> None:
+    world = FakeProcore()
+    run = run_cli("list", ScriptedModel(ModelTurn(text="x")), world, "--project-id", "\u0663")
+    assert run.code == 1
+    assert world.requests == []
+
+
+def test_help_mentions_the_demo_command(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["--help"], env=ENV, stdout=io.StringIO(), stderr=io.StringIO()) == 0
+    help_text = capsys.readouterr().out
+    assert "procore-harness demo" in help_text
+    assert "130 interrupted" in help_text
+
+
+def test_ctrl_c_prints_one_line_and_exits_130_without_a_traceback() -> None:
+    def interrupt(_: Sequence[ToolResult]) -> ModelTurn:
+        raise KeyboardInterrupt
+
+    world = FakeProcore()
+    run = run_cli("list", ScriptedModel(interrupt), world)
+    assert run.code == 130
+    assert run.err == "procore-harness: interrupted.\n"
+    assert "Traceback" not in run.out + run.err
+
+
+def test_ctrl_c_at_the_approval_prompt_exits_130_after_a_write_and_still_reports_it() -> None:
+    class InterruptedIn:
+        """Answers the first prompt "y", then the person presses Ctrl-C at the second."""
+
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def isatty(self) -> bool:
+            return False
+
+        def readline(self) -> str:
+            self.reads += 1
+            if self.reads == 2:
+                raise KeyboardInterrupt
+            return "y\n"
+
+    world = FakeProcore()
+    model = ScriptedModel(
+        turn(call("open_ticket", title="A")), turn(call("close_ticket", ticket_id=901))
+    )
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["open A then close 901"],
+        env=ENV,
+        stdin=cast(TextIO, InterruptedIn()),
+        stdout=out,
+        stderr=err,
+        interactive=True,
+        http=world.client(),
+        model=model,
+    )
+    assert code == 130
+    assert len(world.api("POST")) == 1 and world.api("PATCH") == []
+    assert "opened [904]" in out.getvalue()
+
+
+def test_ctrl_c_during_the_demo_exits_130() -> None:
+    def interrupt(_: Sequence[ToolResult]) -> ModelTurn:
+        raise KeyboardInterrupt
+
+    err = io.StringIO()
+    code = cli.main(
+        ["demo", "--yes"],
+        env=ENV,
+        stdin=io.StringIO(),
+        stdout=io.StringIO(),
+        stderr=err,
+        interactive=True,
+        http=FakeProcore().client(),
+        model=ScriptedModel(interrupt),
+    )
+    assert code == 130
+    assert err.getvalue() == "procore-harness demo: interrupted.\n"
+
+
+def test_a_rate_limit_wait_prints_a_one_line_notice_to_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_sleep = functools.partial(ProcoreClient, sleep=lambda seconds: None)
+    monkeypatch.setattr(cli, "ProcoreClient", no_sleep)  # the test must not really wait
+    world = FakeProcore()
+    original = world._handle
+    hits = {"n": 0}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == BASE_PATH and hits["n"] == 0:
+            hits["n"] += 1
+            return httpx.Response(503, headers={"Retry-After": "2"})
+        return original(request)
+
+    model = ScriptedModel(turn(call("find_tickets", query=None, status=None)), ModelTurn(text="x"))
+    err = io.StringIO()
+    code = cli.main(
+        ["list"],
+        env=ENV,
+        stdin=io.StringIO(),
+        stdout=io.StringIO(),
+        stderr=err,
+        interactive=False,
+        http=httpx.Client(transport=httpx.MockTransport(handle)),
+        model=model,
+    )
+    assert code == 0
+    assert err.getvalue().count("\n") == 1
+    assert re.fullmatch(
+        r"Procore asked us to slow down \(HTTP 503\); waiting [23]s before retry 1 of 3\.\n",
+        err.getvalue(),
+    )
+
+
+def test_typed_ahead_keys_are_discarded_before_a_reply_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(cli, "discard_pending_input", lambda stdin: seen.append("discard"))
+    model = ScriptedModel(ModelTurn(text=QUESTION))
+    run_cli("I finished the scaffold tags", model, FakeProcore(), stdin="\n")
+    assert seen == ["discard"]

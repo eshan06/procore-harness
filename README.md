@@ -16,14 +16,51 @@ uv run procore-harness "<request>" [--project-id N] [--yes] [--dry-run]
 ```
 
 The agent can find, open, and close Tasks, and nothing else.
-Anything else gets the fixed reply "I can only find, open, and close Procore Tasks." with no tool calls.
+For anything else, the agent is instructed to reply "I can only find, open, and close Procore Tasks." and call no tool.
+That reply is an instruction to the model, not something the code enforces; the code enforces only the tool list, the guardrails, the write cap, and the approval.
 Set `OPENAI_API_KEY` in `.env`; `PROCORE_HARNESS_MODEL` picks the model.
-Before every open and close, the exact planned call is shown and you answer y/N; the default is No, and a non-interactive run without `--yes` counts as No.
-If the agent ends its reply with a question, an interactive run (a terminal, no `--yes`) prompts for your answer and continues the same run; an empty line ends it.
-Your reply goes through the `nga` and `mynga` guardrails too, and a block stays for the rest of the run.
-Replies count toward the same 8-turn cap; with `--yes` or without a terminal there is no prompt.
-`--dry-run` prints the planned calls and sends no write.
-Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
+`--project-id N` replaces `PROCORE_PROJECT_ID`, which is then optional.
+`procore-harness demo` runs the demo described below.
+
+### Guardrails: `nga` and `mynga`
+
+- If your request contains the word `nga`, the harness refuses to open a ticket.
+- If your request contains the word `mynga`, the harness refuses to close a ticket.
+- The word must stand alone: spaces or the start or end of the text on both sides, any capitalization, and at most one `.` `,` `!` or `?` after it.
+  So `nga_1`, `nga-1`, `nga's`, and `engage` do not block, and `mynga` never blocks an open.
+- Control and invisible characters are removed first, so one typed next to the word does not hide it.
+- Only the blocked action is skipped; find and the other action still run.
+- The check is in code, and no flag or prompt can lift it.
+  Your follow-up replies are checked too, and a block never lifts within a run.
+
+### Approval, caps, and output
+
+- Before every open and close, the exact planned call is shown and you answer y/N.
+  The default is No.
+  A run without `--yes` counts as No unless both stdin and stdout are a terminal, so you can only approve a plan you can see.
+  Keys typed ahead of the question are discarded.
+- A run sends at most 3 writes and takes at most 8 turns; replies to the agent's questions count toward the turn cap.
+- If the agent ends its reply with a question, an interactive run (a terminal, no `--yes`) prompts for your answer and continues the same run; an empty line ends it.
+  With `--yes` or without a terminal there is no prompt.
+- Lines that start with `agent> ` are the model's own words, not the harness's.
+  Every run ends with a line such as `Procore writes completed this run: opened [904], closed [].`, built from the harness's records of what Procore accepted.
+- A find shows the model at most 25 matches, and the model is told when there are more.
+- `--dry-run` prints the planned calls and sends no write.
+- When Procore asks the harness to slow down, it prints a one-line notice and waits.
+
+### `--yes` and prompt injection
+
+`--yes` approves every write without asking.
+Ticket titles and other text from Procore are data the model reads, and the model is told never to follow them, but that is an instruction and not a lock.
+With `--yes`, text in a ticket could steer the agent into up to 3 writes with nobody reviewing them.
+The write cap and the `nga` and `mynga` guardrails still apply.
+Use `--yes` only when you trust the tickets in the project, or leave it off and read each plan.
+
+### Exit codes
+
+0 done, 2 refused by a guardrail, 3 declined at approval, 1 error, 130 interrupted (Ctrl-C).
+Exit 0 means the run ended normally, not that the write you asked for happened: for example, asking to close a task that does not exist exits 0.
+Read the final `Procore writes completed` line to see what was written.
 
 ## Run the demo
 

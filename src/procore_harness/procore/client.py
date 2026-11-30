@@ -45,6 +45,9 @@ class RetriesExhaustedError(ProcoreAPIError):
 class ProcoreClient:
     """Wraps an injected `httpx.Client`; tests pass one built on `httpx.MockTransport`.
 
+    Redirects are never followed, whatever client is injected: a 3xx is an error. `notify`, when
+    given, receives a one-line message before each rate-limit wait.
+
     Request bodies passed to `post` and `patch` may be sent more than once when a retry
     happens, so give `files` as bytes, not as a file object that a first send would consume.
     The caller owns the `httpx.Client` and closes it.
@@ -61,6 +64,7 @@ class ProcoreClient:
         jitter: Callable[[], float] = random.random,
         max_retries: int = DEFAULT_MAX_RETRIES,
         max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
+        notify: Callable[[str], None] | None = None,
     ) -> None:
         self._settings = settings
         self._http = http
@@ -70,6 +74,7 @@ class ProcoreClient:
         self._jitter = jitter
         self._max_retries = max_retries
         self._max_wait = max_wait_seconds
+        self._notify = notify
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(api_base={self._settings.api_base!r})"
@@ -177,6 +182,7 @@ class ProcoreClient:
                 json=json,
                 data=data,
                 files=files,
+                follow_redirects=False,  # a redirect must never carry the request off the sandbox
                 headers={
                     "Authorization": f"Bearer {self._tokens.token()}",
                     "Procore-Company-Id": self._settings.company_id,
@@ -197,6 +203,11 @@ class ProcoreClient:
                     f"{method} {_path_of(url)} returned HTTP {response.status_code} and asked "
                     f"for a {delay:.0f}s wait, over the {self._max_wait:.0f}s limit.",
                     status_code=response.status_code,
+                )
+            if self._notify is not None:
+                self._notify(
+                    f"Procore asked us to slow down (HTTP {response.status_code}); waiting "
+                    f"{delay:.0f}s before retry {attempt + 1} of {self._max_retries}."
                 )
             self._sleep(delay)
         if not response.is_success:

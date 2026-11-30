@@ -60,11 +60,18 @@ class Settings:
     model: str
 
 
-def load_settings(env: Mapping[str, str] | None = None, env_file: Path | None = None) -> Settings:
+def load_settings(
+    env: Mapping[str, str] | None = None,
+    env_file: Path | None = None,
+    *,
+    project_id: str | None = None,
+) -> Settings:
     """Build Settings from an explicit mapping, or from os.environ plus an optional .env file.
 
     Values already in the process environment win over the .env file.
     Pass `env` to skip both the process environment and any .env file.
+    A `project_id` given here (the --project-id flag) replaces PROCORE_PROJECT_ID, which is then
+    not required.
     """
     if env is None:
         file_values = {k: v for k, v in dotenv_values(env_file or ".env").items() if v is not None}
@@ -73,7 +80,7 @@ def load_settings(env: Mapping[str, str] | None = None, env_file: Path | None = 
         client_id=_require(env, "PROCORE_CLIENT_ID"),
         client_secret=_require(env, "PROCORE_CLIENT_SECRET"),
         company_id=_require(env, "PROCORE_COMPANY_ID"),
-        project_id=_require(env, "PROCORE_PROJECT_ID"),
+        project_id=project_id if project_id is not None else _require(env, "PROCORE_PROJECT_ID"),
         api_base=_check_sandbox_url(
             "PROCORE_API_BASE", _require(env, "PROCORE_API_BASE"), ALLOWED_API_HOST
         ),
