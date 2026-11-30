@@ -234,12 +234,23 @@ class Dispatcher:
         if status is not None and status not in TASK_STATUSES:
             raise _BadArguments(f"status must be one of {list(TASK_STATUSES)} or null.")
         try:
-            tickets = self._tasks.find(
+            page = self._tasks.find_page(
                 query=query, status=[status] if status else None, per_page=FIND_LIMIT
             )
         except ProcoreAPIError as exc:
-            return _outcome(Kind.ERROR, error=str(exc))
-        return _outcome(Kind.OK, tickets=[_ticket_json(t) for t in tickets], note=_DATA_NOTE)
+            return _outcome(Kind.ERROR, error=str(exc), note=_DATA_NOTE)
+        fields: dict[str, Any] = {
+            "tickets": [_ticket_json(t) for t in page.tickets],
+            "note": _DATA_NOTE,
+        }
+        if page.has_more:
+            total = f" of {page.total}" if page.total is not None else ""
+            fields["truncated"] = True
+            fields["note"] += (
+                f" Only the first {len(page.tickets)}{total} matches are shown and there are"
+                " more; narrow the query or status before concluding that a task does not exist."
+            )
+        return _outcome(Kind.OK, **fields)
 
     def _open(self, args: dict[str, Any]) -> ToolOutcome:
         title = args.get("title")
@@ -277,7 +288,7 @@ class Dispatcher:
         try:
             ticket = self._tasks.show(ticket_id)  # read by id first, for the real title
         except ProcoreAPIError as exc:
-            return _outcome(Kind.ERROR, error=str(exc))
+            return _outcome(Kind.ERROR, error=str(exc), note=_DATA_NOTE)
         if ticket.status == CLOSED_STATUS:
             return _outcome(Kind.OK, already_closed=_ticket_json(ticket), note=_DATA_NOTE)
         plan = plan_close(self._project_id, ticket)

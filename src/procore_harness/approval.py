@@ -34,13 +34,30 @@ class Approver(Protocol):
 
 
 def printable(text: str, *, keep_newlines: bool = False) -> str:
-    """Escape control and invisible characters so ticket text cannot rewrite the terminal."""
+    """Escape control, invisible, and line-separator characters so outside text cannot rewrite
+    the terminal or split one line into two."""
     return "".join(
-        ch
-        if unicodedata.category(ch)[0] != "C" or (keep_newlines and ch == "\n")
-        else f"\\u{ord(ch):04x}"
+        ch if _is_plain(ch) or (keep_newlines and ch == "\n") else f"\\u{ord(ch):04x}"
         for ch in text
     )
+
+
+def _is_plain(ch: str) -> bool:
+    category = unicodedata.category(ch)
+    return category[0] != "C" and category not in ("Zl", "Zp")
+
+
+def discard_pending_input(stdin: TextIO) -> None:
+    """Throw away keys already waiting on a terminal, so only an answer typed after the question
+    counts. Does nothing when stdin is not a terminal or the platform has no termios."""
+    try:
+        if not stdin.isatty():
+            return
+        import termios
+
+        termios.tcflush(stdin.fileno(), termios.TCIFLUSH)
+    except (ImportError, OSError, ValueError):  # no termios (Windows), or no real file descriptor
+        return
 
 
 def format_plan(plan: PlannedCall) -> str:
@@ -80,6 +97,7 @@ class ConsoleApprover:
             return False
         self._stdout.write("Send this call? [y/N] ")
         self._stdout.flush()
+        discard_pending_input(self._stdin)  # an answer typed before the plan was seen is not one
         answer = self._stdin.readline().strip().casefold()
         approved = answer in {"y", "yes"}
         if not approved:

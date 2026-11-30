@@ -130,3 +130,33 @@ def test_both_words(text: str, expected: frozenset[Action]) -> None:
 
 def test_returns_frozenset() -> None:
     assert isinstance(blocked_actions("nga"), frozenset)
+
+
+# A control, private-use, unassigned, or surrogate character is invisible, like a format character.
+@pytest.mark.parametrize(
+    "word",
+    [
+        "nga\x7f",  # Delete
+        "n\x01ga",  # Ctrl-A
+        "\x08nga",  # Backspace
+        "nga\x1b",  # Escape
+        "nga\ue000",  # private use (Co)
+        "nga\U0010ffff",  # noncharacter (Cn)
+        "nga\ud800",  # lone surrogate (Cs)
+        "n\u0600ga",  # a format character that is not in the default-ignorable table (Cf)
+        "n\ufff9ga",
+    ],
+)
+def test_control_and_other_invisible_characters_do_not_hide_the_open_word(word: str) -> None:
+    assert blocked_actions(f"{word} open a task") == OPEN
+
+
+@pytest.mark.parametrize("word", ["mynga\x7f", "my\x01nga", "\x00mynga", "mynga!\x1b"])
+def test_control_characters_do_not_hide_the_close_word(word: str) -> None:
+    assert blocked_actions(f"yes {word}") == CLOSE
+
+
+@pytest.mark.parametrize("separator", ["\t", "\n", "\x1c", "\x1f", "\x85", "\r"])
+def test_whitespace_controls_stay_word_separators(separator: str) -> None:
+    assert blocked_actions(f"nga{separator}open") == OPEN
+    assert blocked_actions(f"n{separator}ga") == NONE

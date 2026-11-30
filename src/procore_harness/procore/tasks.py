@@ -28,6 +28,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from procore_harness.procore.client import ProcoreClient
 
 TASK_ITEMS_PATH = "/rest/v1.0/task_items"
@@ -50,6 +52,15 @@ class TaskItem:
     number: str | None = None
     due_date: str | None = None
     assignee_name: str | None = None
+
+
+@dataclass(frozen=True)
+class TaskPage:
+    """One page of Task Items, and whether Procore has more matches than this page holds."""
+
+    tickets: list[TaskItem]
+    has_more: bool
+    total: int | None = None  # Procore's `Total` header, when it sends one
 
 
 def close_form_files(status: str = CLOSED_STATUS) -> dict[str, tuple[None, str]]:
@@ -82,6 +93,25 @@ class TaskItems:
         per_page: int = DEFAULT_PER_PAGE,
     ) -> list[TaskItem]:
         """Return one page of Task Items, filtered by text, status, or ID."""
+        return self.find_page(
+            query=query, status=status, ids=ids, page=page, per_page=per_page
+        ).tickets
+
+    def find_page(
+        self,
+        *,
+        query: str | None = None,
+        status: Sequence[str] | None = None,
+        ids: Sequence[int] | None = None,
+        page: int = 1,
+        per_page: int = DEFAULT_PER_PAGE,
+    ) -> TaskPage:
+        """Like `find`, but also says whether more matches exist beyond this page.
+
+        Procore documents `Total`, `Per-Page`, and `Link` headers on this endpoint. A `Link` with
+        rel="next" or a `Total` larger than the items covered so far means more; with neither
+        header, a full page is treated as possibly cut off.
+        """
         params: dict[str, Any] = {
             "project_id": self._project_id,
             "page": page,
@@ -93,10 +123,19 @@ class TaskItems:
             params["filters[status]"] = ",".join(status)
         if ids:
             params["filters[id]"] = ",".join(str(i) for i in ids)
-        body = self._client.get(TASK_ITEMS_PATH, params=params).json()
+        response = self._client.get(TASK_ITEMS_PATH, params=params)
+        body = response.json()
         if not isinstance(body, list):
             raise TaskParseError("Expected a JSON list from the Task Items list endpoint.")
-        return [_parse_task(item) for item in body]
+        tickets = [_parse_task(item) for item in body]
+        total = _header_int(response, "Total")
+        if "next" in response.links:
+            has_more = True
+        elif total is not None:
+            has_more = total > (page - 1) * per_page + len(tickets)
+        else:
+            has_more = len(tickets) >= per_page
+        return TaskPage(tickets, has_more, total)
 
     def show(self, task_id: int) -> TaskItem:
         """Return one Task Item."""
@@ -146,6 +185,13 @@ def _parse_task(raw: object) -> TaskItem:
         due_date=_optional_str(raw.get("due_date")),
         assignee_name=_optional_str(assignee_name),
     )
+
+
+def _header_int(response: httpx.Response, name: str) -> int | None:
+    try:
+        return int(response.headers[name])
+    except (KeyError, ValueError):
+        return None
 
 
 def _optional_str(value: object) -> str | None:

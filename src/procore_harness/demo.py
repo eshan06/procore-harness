@@ -22,7 +22,7 @@ from typing import TextIO
 import httpx
 
 from procore_harness.agent import Outcome, RunResult, run_agent
-from procore_harness.approval import Approver
+from procore_harness.approval import Approver, printable
 from procore_harness.config import Settings
 from procore_harness.guardrails import blocked_actions
 from procore_harness.model import Model
@@ -70,7 +70,13 @@ def run_demo(
     run_id = run_id or uuid.uuid4().hex[:8]
     marker = f"[procore-harness demo {run_id}]"
     writes = _WriteCounter(client)
-    tasks = TaskItems(ProcoreClient(settings, client, TokenProvider(settings, client)), project_id)
+    procore = ProcoreClient(
+        settings,
+        client,
+        TokenProvider(settings, client),
+        notify=lambda message: print(message, file=out),
+    )
+    tasks = TaskItems(procore, project_id)
     steps = [
         _Step(1, "Open a marked task"),
         _Step(2, "Close it by the id open returned"),
@@ -111,7 +117,7 @@ def run_demo(
         try:
             body()
         except Exception as exc:
-            step.ok, step.detail = False, f"error: {type(exc).__name__}: {exc}"
+            step.ok, step.detail = False, f"error: {type(exc).__name__}: {printable(str(exc))}"
             aborted = True
         print(f"Step {step.number}: {'PASS' if step.ok else 'FAIL'} - {step.detail}", file=out)
 

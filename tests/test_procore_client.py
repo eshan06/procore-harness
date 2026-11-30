@@ -440,3 +440,107 @@ def test_repr_never_shows_secrets_or_tokens() -> None:
         text = repr(obj)
         assert SECRET not in text
         assert TOKEN not in text
+
+
+# --- review fixes -------------------------------------------------------------------------------
+
+
+def test_a_redirect_is_never_followed_even_by_a_client_that_follows_redirects() -> None:
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.path == "/oauth/token":
+            return httpx.Response(200, json={"access_token": TOKEN, "expires_in": 5400})
+        if request.url.host == "sandbox.procore.com":
+            return httpx.Response(302, headers={"Location": "https://api.procore.com/rest/v1.0/me"})
+        return httpx.Response(200, json={})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    settings = make_settings()
+    client = ProcoreClient(settings, http, TokenProvider(settings, http, clock=FakeClock()))
+    with pytest.raises(ProcoreAPIError) as info:
+        client.get("/rest/v1.0/me")
+    assert info.value.status_code == 302
+    assert hosts == ["login-sandbox.procore.com", "sandbox.procore.com"]
+
+
+def test_a_redirected_write_is_never_followed_either() -> None:
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.path == "/oauth/token":
+            return httpx.Response(200, json={"access_token": TOKEN, "expires_in": 5400})
+        return httpx.Response(307, headers={"Location": "https://api.procore.com/rest/v1.0/x"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    settings = make_settings()
+    client = ProcoreClient(settings, http, TokenProvider(settings, http, clock=FakeClock()))
+    with pytest.raises(ProcoreAPIError) as info:
+        client.post("/rest/v1.0/task_items", json={"task_item": {"title": "x"}})
+    assert info.value.status_code == 307
+    assert "api.procore.com" not in hosts
+
+
+def test_the_token_request_never_follows_a_redirect() -> None:
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "login-sandbox.procore.com":
+            return httpx.Response(
+                307, headers={"Location": "https://login.procore.com/oauth/token"}
+            )
+        return httpx.Response(200, json={"access_token": TOKEN, "expires_in": 5400})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    with pytest.raises(AuthError, match="HTTP 307"):
+        TokenProvider(make_settings(), http, clock=FakeClock()).token()
+    assert hosts == ["login-sandbox.procore.com"]
+
+
+def test_error_bodies_are_capped_at_300_characters() -> None:
+    rig = Rig(Server(lambda r: httpx.Response(500, text="x" * 1000 + "TAIL")))
+    with pytest.raises(ProcoreAPIError) as info:
+        rig.client.get("/rest/v1.0/me")
+    assert "x" * 300 in str(info.value)
+    assert "x" * 301 not in str(info.value) and "TAIL" not in str(info.value)
+
+
+def test_an_oauth_error_field_that_is_not_a_plain_code_is_not_echoed() -> None:
+    echoed = f"invalid client {SECRET}"
+    provider = failing_token_client(httpx.Response(401, json={"error": echoed}))
+    with pytest.raises(AuthError) as info:
+        provider.token()
+    assert SECRET not in str(info.value)
+    assert str(info.value) == "Token request was rejected with HTTP 401."
+
+
+def test_a_rate_limit_wait_is_announced_before_sleeping() -> None:
+    calls = {"n": 0}
+    order: list[str] = []
+
+    def api(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"X-Rate-Limit-Reset": "1007"})
+        return httpx.Response(200, json={"ok": True})
+
+    server = Server(api)
+    http = httpx.Client(transport=httpx.MockTransport(server))
+    settings = make_settings()
+    client = ProcoreClient(
+        settings,
+        http,
+        TokenProvider(settings, http, clock=FakeClock()),
+        sleep=lambda seconds: order.append(f"sleep {seconds:.0f}"),
+        now=FakeClock(),
+        jitter=lambda: 0.0,
+        notify=lambda message: order.append(message),
+    )
+    client.get("/rest/v1.0/me")
+    assert order == [
+        "Procore asked us to slow down (HTTP 429); waiting 7s before retry 1 of 3.",
+        "sleep 7",
+    ]

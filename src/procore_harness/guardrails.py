@@ -40,8 +40,13 @@ _DEFAULT_IGNORABLE: tuple[tuple[int, int], ...] = (
 
 
 def _is_invisible(ch: str) -> bool:
+    """True for every C* character (control, format, private-use, unassigned, surrogate).
+
+    Controls that count as whitespace (tab, newline, U+001C to U+001F, and so on) are left alone:
+    they stay word separators, so no existing block changes.
+    """
     code = ord(ch)
-    return unicodedata.category(ch) == "Cf" or any(
+    return (unicodedata.category(ch)[0] == "C" and not ch.isspace()) or any(
         lo <= code <= hi for lo, hi in _DEFAULT_IGNORABLE
     )
 

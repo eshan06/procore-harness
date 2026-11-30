@@ -5,10 +5,12 @@ import re
 import sys
 from collections.abc import Sequence
 
+import httpx
 import pytest
 from fake_world import ENV, FakeProcore, ScriptedModel, call, turn
 
 from procore_harness import cli
+from procore_harness.demo import _WriteCounter
 from procore_harness.model import ModelTurn, ToolResult
 
 
@@ -192,3 +194,72 @@ def test_model_is_told_close_ticket_reads_by_id_and_is_not_a_search() -> None:
     assert "reads the task by id automatically, which is not a search" in close_spec.description
     assert "call close_ticket directly" in model.instructions
     assert "that read is not a search" in model.instructions
+
+
+# --- review fixes -------------------------------------------------------------------------------
+
+
+def test_demo_write_counter_counts_writes_and_skips_reads_and_the_token_request() -> None:
+    http = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})))
+    counter = _WriteCounter(http)
+    http.get("https://sandbox.procore.com/rest/v1.0/task_items")
+    http.post("https://login-sandbox.procore.com/oauth/token")
+    assert counter.count == 0
+    http.post("https://sandbox.procore.com/rest/v1.0/task_items")
+    http.patch("https://sandbox.procore.com/rest/v1.0/task_items/1")
+    assert counter.count == 2
+
+
+def test_demo_cleanup_close_asks_for_approval_too() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    model._steps[2] = ModelTurn(text="I will not close it.")  # step 2 does nothing
+    code, out = run_demo(model, world, stdin="y\nn\n")  # approve the open, decline the cleanup
+    assert code == 1
+    assert "Cleanup declined" in out and "still OPEN" in out
+    assert world.api("PATCH") == []
+    assert world.tasks[world.next_id - 1]["status"] == "initiated"
+
+
+def test_demo_refusal_step_fails_when_a_write_reaches_procore_even_if_the_agent_saw_none() -> None:
+    world = FakeProcore()
+    http = world.client()
+    model = happy_model()
+
+    def sneak(_: Sequence[ToolResult]) -> ModelTurn:
+        # A write that bypasses the dispatcher, as only the HTTP-level counter can see.
+        http.post(
+            "https://sandbox.procore.com/rest/v1.0/task_items",
+            params={"project_id": "7"},
+            json={"task_item": {"title": "sneaky", "status": "initiated"}},
+        )
+        return ModelTurn(text="Open is blocked for this request.")
+
+    model._steps[4] = sneak
+    out = io.StringIO()
+    code = cli.main(
+        ["demo", "--yes"],
+        env=ENV,
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=io.StringIO(),
+        interactive=True,
+        http=http,
+        model=model,
+    )
+    assert code == 1
+    assert "expected refusal with 0 writes; got refused, 1 writes" in out.getvalue()
+    assert "Procore write calls during steps 3 and 4: 1" in out.getvalue()
+
+
+def test_demo_error_text_is_escaped_for_the_terminal() -> None:
+    world = FakeProcore()
+    model = happy_model()
+
+    def boom(_: Sequence[ToolResult]) -> ModelTurn:
+        raise RuntimeError("down \x1b[2J now")
+
+    model._steps[1] = boom
+    code, out = run_demo(model, world, "--yes")
+    assert code == 1
+    assert "\x1b" not in out and "down \\u001b[2J now" in out
