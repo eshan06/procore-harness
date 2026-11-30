@@ -96,8 +96,9 @@ def main(
     stderr = stderr or sys.stderr
     if interactive is None:
         interactive = stdin.isatty()
-    if argv is not None and list(argv)[:1] == ["demo"]:
-        return _demo(list(argv)[1:], env, stdin, stdout, stderr, interactive, http, model)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["demo"]:
+        return _demo(argv[1:], env, stdin, stdout, stderr, interactive, http, model)
     try:
         args = _build_parser().parse_args(argv)
     except _UsageError as exc:

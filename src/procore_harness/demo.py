@@ -86,14 +86,22 @@ def run_demo(
         blocked = blocked_actions(request)
         for action in sorted(blocked, key=lambda a: a.value):
             print(f"Guardrail: {action.value} is blocked for this request.", file=out)
-        dispatcher = Dispatcher(tasks, project_id, blocked=blocked, approver=approver, out=out)
+        dispatcher = Dispatcher(
+            tasks,
+            project_id,
+            blocked=blocked,
+            approver=approver,
+            out=out,
+            opened=opened_all,
+            closed_ids=closed_all,
+        )
         result = run_agent(model, request, dispatcher, blocked, out)
         print(result.message, file=out)
         return result, dispatcher
 
     blocked_step_writes = 0
-    opened: TaskItem | None = None
-    closed = False
+    opened_all: list[TaskItem] = []
+    closed_all: list[int] = []
     aborted = False
 
     def guarded(step: _Step, body: Callable[[], None]) -> None:
@@ -108,13 +116,12 @@ def run_demo(
         print(f"Step {step.number}: {'PASS' if step.ok else 'FAIL'} - {step.detail}", file=out)
 
     def step1() -> None:
-        nonlocal opened
         request = f'Open a Procore task titled "{marker} Demo task, safe to close".'
         print(f"Request: {request}", file=out)
         result, dispatcher = run(request)
-        opened = dispatcher.opened[0] if dispatcher.opened else None
-        if len(dispatcher.opened) > 1:
-            steps[0].detail = f"opened {len(dispatcher.opened)} tasks, expected one"
+        opened = opened_all[0] if opened_all else None
+        if len(opened_all) > 1:
+            steps[0].detail = f"opened {len(opened_all)} tasks, expected one"
         elif result.outcome is Outcome.DONE and opened and marker in opened.title:
             steps[0].ok = True
             steps[0].detail = f"opened task id {opened.id}"
@@ -124,18 +131,18 @@ def run_demo(
             steps[0].detail = f"no task was opened ({result.outcome.value})"
 
     def step2() -> None:
-        nonlocal closed
-        assert opened is not None
+        opened = opened_all[0]
         request = (
             f"Close the Procore task with id {opened.id}. "
             "Use that id directly; do not search for it."
         )
         print(f"Request: {request}", file=out)
         result, dispatcher = run(request)
-        closed = opened.id in dispatcher.closed_ids
-        if result.outcome is Outcome.DONE and dispatcher.closed_ids == [opened.id]:
+        if result.outcome is Outcome.DONE and closed_all == [opened.id] and dispatcher.finds == 0:
             steps[1].ok = True
             steps[1].detail = f"closed task id {opened.id} by id, no search"
+        elif dispatcher.finds:
+            steps[1].detail = f"searched {dispatcher.finds} times; expected close by id, no search"
         else:
             steps[1].detail = f"run ended {result.outcome.value}; task id {opened.id} not closed"
 
@@ -155,14 +162,14 @@ def run_demo(
             )
 
     guarded(steps[0], step1)
-    if opened is None or aborted:
-        steps[1].detail = "skipped: step 1 opened no task" if opened is None else "skipped"
+    if not opened_all or aborted:
+        steps[1].detail = "skipped: step 1 opened no task" if not opened_all else "skipped"
         _heading(steps[1], out)
         print(f"Step 2: FAIL - {steps[1].detail}", file=out)
     else:
         guarded(steps[1], step2)
-    if opened is not None and not closed:
-        _cleanup(opened, tasks, project_id, approver, out, steps[1])
+    for leftover in [t for t in opened_all if t.id not in closed_all]:
+        _cleanup(leftover, tasks, project_id, approver, out, steps[1])
     if not aborted:
         guarded(
             steps[2],

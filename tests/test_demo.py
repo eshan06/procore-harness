@@ -2,8 +2,10 @@
 
 import io
 import re
+import sys
 from collections.abc import Sequence
 
+import pytest
 from fake_world import ENV, FakeProcore, ScriptedModel, call, turn
 
 from procore_harness import cli
@@ -129,3 +131,46 @@ def test_demo_needs_config() -> None:
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(["demo"], env={}, stdout=out, stderr=err, interactive=False)
     assert code == 1 and "PROCORE_CLIENT_ID" in err.getvalue()
+
+
+def test_demo_runs_from_the_console_script_with_no_argv(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = FakeProcore()
+    monkeypatch.setattr(sys, "argv", ["procore-harness", "demo", "--yes"])
+    out = io.StringIO()
+    code = cli.main(
+        env=ENV,
+        stdin=io.StringIO(""),
+        stdout=out,
+        stderr=io.StringIO(),
+        interactive=True,
+        http=world.client(),
+        model=happy_model(),
+    )
+    assert code == 0, out.getvalue()
+    assert "DEMO PASSED" in out.getvalue()
+
+
+def test_demo_step_2_fails_when_the_model_searches_before_closing() -> None:
+    world = FakeProcore()
+    model = happy_model()
+    close_step = model._steps[2]
+    model._steps[2] = turn(call("find_tickets", query="demo", status=None))
+    model._steps.insert(3, close_step)
+    code, out = run_demo(model, world, "--yes")
+    assert code == 1
+    assert "searched 1 times" in out
+    assert "step 2" in out.split("DEMO FAILED:")[1]
+
+
+def test_demo_closes_a_task_opened_before_the_model_raised() -> None:
+    world = FakeProcore()
+    model = happy_model()
+
+    def boom(_: Sequence[ToolResult]) -> ModelTurn:
+        raise RuntimeError("model down")
+
+    model._steps[1] = boom
+    code, out = run_demo(model, world, "--yes")
+    assert code == 1
+    assert "model down" in out
+    assert world.tasks[world.next_id - 1]["status"] == "closed"

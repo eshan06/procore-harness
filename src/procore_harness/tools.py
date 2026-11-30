@@ -163,6 +163,8 @@ class Dispatcher:
         write_cap: int = DEFAULT_WRITE_CAP,
         dry_run: bool = False,
         out: TextIO | None = None,
+        opened: list[TaskItem] | None = None,
+        closed_ids: list[int] | None = None,
     ) -> None:
         self._tasks = tasks
         self._project_id = project_id
@@ -174,8 +176,10 @@ class Dispatcher:
         self._specs = tool_specs()
         self.writes = 0
         self.cap_hit = False
-        self.opened: list[TaskItem] = []  # tasks this run opened, as Procore returned them
-        self.closed_ids: list[int] = []  # ids this run closed
+        self.finds = 0
+        # Tasks opened and ids closed; a caller may pass lists to keep them across a failed run.
+        self.opened: list[TaskItem] = [] if opened is None else opened
+        self.closed_ids: list[int] = [] if closed_ids is None else closed_ids
 
     def specs(self) -> list[ToolSpec]:
         """The tools to offer: a blocked action's tool is left out entirely."""
@@ -195,6 +199,7 @@ class Dispatcher:
         try:
             args = _parse_arguments(arguments)
             if name == FIND:
+                self.finds += 1
                 return self._find(args)
             if action is not None and self.writes >= self._write_cap:
                 self.cap_hit = True
