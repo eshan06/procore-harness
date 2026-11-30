@@ -13,7 +13,12 @@ Open decision: which Procore ticket type to support first (Tasks or RFIs).
 - Install: `uv sync`. Run: `uv run procore-harness`.
 - Tests: `uv run pytest`. Tests live in `tests/`.
 - Lint and format: `uv run ruff check .` and `uv run ruff format .`.
+- Type check: `uv run mypy src tests` (strict mode).
 - Source lives in `src/procore_harness/`.
+- CI (`.github/workflows/ci.yml`) runs lint, the format check, mypy, and pytest on every push to main and every pull request.
+  Keep it in sync with the commands above.
+- Pin every GitHub Action to a full commit SHA with a version comment; Dependabot updates the pins weekly.
+  Never use a moving tag like `@v10`: some actions do not publish one, and tags can be moved.
 
 ## Guardrails
 

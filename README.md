@@ -14,5 +14,6 @@ It runs against Procore's Developer Sandbox only.
 - Tests: `uv run pytest`
 - Lint: `uv run ruff check .`
 - Format: `uv run ruff format .`
+- Type check: `uv run mypy src tests`
 
 See `AGENTS.md` for how the harness works and the rules it follows.
