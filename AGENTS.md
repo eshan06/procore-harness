@@ -43,6 +43,7 @@ These are enforced in code, never only in a prompt.
 - The Tasks tool is the Task Items API (`/rest/v1.0/task_items`); `/rest/v1.0/tasks` is the legacy Schedule tool, and the sandbox seed data has Schedule tasks, not Task Items.
 - The project ID goes in a different place per tool: the URL path for RFIs, the query string for Tasks, and the request body for punch items and observations.
 - The Tasks update endpoint is documented as multipart form data, not JSON.
+- Close a Task with the multipart field task_item[status]; a task_item form part holding a JSON string is rejected with 400 "Task item must be an object".
 - Closing a Task needs Admin on Tasks, or "Close Assigned Tasks" plus being the assignee.
 - Closing an RFI needs Admin on the RFIs tool, or "Act as RFI Manager" plus being that RFI's manager or creator; the creator path applies to Standard users only.
 - Client Credentials (DMSA) needs an app version with both User Level Authentication and Service Account Authentication.

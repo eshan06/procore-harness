@@ -12,18 +12,18 @@ https://developers.procore.com/reference/rest/task-items?version=latest
   `{"task_item": {"title": ..., "status": "initiated"}}` (201 Created). The reference lists
   `status` as optional, but the live sandbox rejects a create without it with HTTP 422, so it
   is always sent.
-- Close: PATCH /rest/v1.0/task_items/{id}?project_id=... as multipart/form-data with only
-  `task_item` status set to `closed` (200 OK). The docs do not say how to encode the nested
-  field in multipart; the reference's code sample sends `task_item` as one JSON-string form part,
-  and `close_form_files` below follows that. If a live run shows another encoding is needed,
-  that one function is the only place to change.
+- Close: PATCH /rest/v1.0/task_items/{id}?project_id=... as multipart/form-data with only the
+  bracketed form field `task_item[status]` set to `closed` (200 OK). The docs do not say how to
+  encode the nested field in multipart. The reference's code sample sends `task_item` as one
+  JSON-string form part, but the live sandbox rejects that with HTTP 400 "Task item must be an
+  object"; the bracketed field is what works. `close_form_files` below is the one place that
+  builds it.
 
 There is deliberately no delete and no general edit: close sets only the status.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -55,11 +55,11 @@ class TaskItem:
 def close_form_files(status: str = CLOSED_STATUS) -> dict[str, tuple[None, str]]:
     """The multipart body that sets a Task Item's status.
 
-    One form part named `task_item` whose value is a JSON string, as in the reference's code
-    sample. The `None` filename keeps it a plain form field, not a file upload.
+    One plain form field named `task_item[status]`. The `None` filename keeps it a form field,
+    not a file upload, and passing `files` makes httpx send multipart/form-data. Do not send
+    `task_item` as a JSON string: Procore answers 400 "Task item must be an object".
     """
-    payload = json.dumps({"status": status}, separators=(",", ":"))
-    return {"task_item": (None, payload)}
+    return {"task_item[status]": (None, status)}
 
 
 class TaskItems:

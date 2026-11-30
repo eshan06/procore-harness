@@ -80,6 +80,9 @@ def fake_procore(request: httpx.Request) -> httpx.Response:
             return httpx.Response(422, json={"errors": {"status": [message]}})
         return httpx.Response(201, json=fixture("create_response.json"))
     if request.method == "PATCH":
+        if "task_item[status]" not in multipart_parts(request):
+            # The live sandbox rejects task_item sent as one JSON-string form part.
+            return httpx.Response(400, json={"errors": "Task item must be an object"})
         return httpx.Response(200, json=fixture("close_response.json"))
     return httpx.Response(405, json={"message": "unexpected request"})
 
@@ -201,15 +204,26 @@ def test_close_patches_multipart_with_only_the_status() -> None:
     assert dict(request.url.params) == {"project_id": PROJECT_ID}
     assert_common_headers(request)
     parts = multipart_parts(request)
-    assert list(parts) == ["task_item"]
-    disposition, value = parts["task_item"]
+    assert request.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+    assert list(parts) == ["task_item[status]"]
+    disposition, value = parts["task_item[status]"]
     assert "filename" not in disposition  # a plain form field, not a file upload
-    assert value == '{"status":"closed"}'
+    assert value == "closed"
     assert task.status == "closed"
 
 
-def test_close_form_files_is_one_json_string_part() -> None:
-    assert close_form_files() == {"task_item": (None, '{"status":"closed"}')}
+def test_close_form_files_is_one_bracketed_status_field() -> None:
+    assert close_form_files() == {"task_item[status]": (None, "closed")}
+
+
+def test_the_fake_rejects_task_item_sent_as_a_json_string_part() -> None:
+    client = httpx.Client(transport=httpx.MockTransport(fake_procore))
+    url = "https://sandbox.procore.com" + BASE_PATH + "/904"
+    rejected = client.patch(url, files={"task_item": (None, '{"status":"closed"}')})
+    assert rejected.status_code == 400
+    assert rejected.json() == {"errors": "Task item must be an object"}
+    accepted = client.patch(url, files={"task_item[status]": (None, "closed")})
+    assert accepted.status_code == 200
 
 
 def test_api_errors_propagate_with_status() -> None:
