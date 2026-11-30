@@ -1,6 +1,8 @@
 """Command line entry point: procore-harness "<request>" [--project-id N] [--yes] [--dry-run].
 
 `procore-harness demo [--project-id N] [--yes]` runs the four-step demo (see demo.py).
+A reply that ends in a question is followed by a prompt for the person's answer when interactive
+(a TTY and no --yes); the run continues in the same conversation and an empty reply ends it.
 Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
 Exit 2 means the request text contains a guardrail word and the run completed no write; the
 blocked actions are always named in a notice, whatever the exit code.
@@ -13,7 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn, TextIO
 
@@ -132,7 +134,10 @@ def main(
             dry_run=args.dry_run,
             out=stdout,
         )
-        result = run_agent(model, request, dispatcher, blocked, stdout)
+        ask_reply = None
+        if interactive and not args.yes:
+            ask_reply = _reply_prompt(stdin, stdout)
+        result = run_agent(model, request, dispatcher, blocked, stdout, ask_reply=ask_reply)
     except (AuthError, ProcoreAPIError, TaskParseError, WriteFailedError, httpx.HTTPError) as exc:
         print(f"procore-harness: error: {exc}", file=stderr)
         return EXIT_ERROR
@@ -144,6 +149,16 @@ def main(
             client.close()
     print(result.message, file=stdout)
     return _EXIT_OF[result.outcome]
+
+
+def _reply_prompt(stdin: TextIO, stdout: TextIO) -> Callable[[], str]:
+    """Read one line from the person; an empty line or end of input is an empty reply."""
+
+    def ask() -> str:
+        print("Your reply (empty to finish): ", end="", file=stdout, flush=True)
+        return stdin.readline().strip()
+
+    return ask
 
 
 def _project_id(flag: str | None, settings: Settings) -> str:

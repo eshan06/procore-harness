@@ -126,6 +126,8 @@ class ScriptedModel:
         self.tools: list[ToolSpec] = []
         self.all_tools: list[list[ToolSpec]] = []  # the tools offered at each start
         self.results: list[list[ToolResult]] = []
+        self.messages: list[str] = []  # the person's follow-up replies
+        self.message_tools: list[list[str]] = []  # tool names on offer with each reply
         self.turns = 0
 
     def start(self, request: str, *, instructions: str, tools: Sequence[ToolSpec]) -> ModelTurn:
@@ -138,6 +140,11 @@ class ScriptedModel:
     def send_results(self, results: Sequence[ToolResult]) -> ModelTurn:
         self.results.append(list(results))
         return self._next(results)
+
+    def send_message(self, text: str, *, tools: Sequence[ToolSpec]) -> ModelTurn:
+        self.messages.append(text)
+        self.message_tools.append([t.name for t in tools])
+        return self._next([])
 
     def _next(self, results: Sequence[ToolResult]) -> ModelTurn:
         self.turns += 1

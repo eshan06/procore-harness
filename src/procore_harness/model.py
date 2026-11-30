@@ -77,6 +77,13 @@ class Model(Protocol):
         """Answer the previous turn's tool calls and get the next turn."""
         ...
 
+    def send_message(self, text: str, *, tools: Sequence[ToolSpec]) -> ModelTurn:
+        """Send the person's reply as a new user message in the same conversation.
+
+        `tools` is the tool list to offer from now on; a blocked action's tool is not in it.
+        """
+        ...
+
 
 class OpenAIResponsesModel:
     """`Model` backed by the OpenAI Responses API."""
@@ -93,16 +100,7 @@ class OpenAIResponsesModel:
 
     def start(self, request: str, *, instructions: str, tools: Sequence[ToolSpec]) -> ModelTurn:
         self._instructions = instructions
-        self._tools = [
-            {
-                "type": "function",
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-                "strict": True,
-            }
-            for tool in tools
-        ]
+        self._tools = [_tool_json(tool) for tool in tools]
         self._previous_id = None
         return self._create([{"role": "user", "content": request}])
 
@@ -113,6 +111,10 @@ class OpenAIResponsesModel:
                 for r in results
             ]
         )
+
+    def send_message(self, text: str, *, tools: Sequence[ToolSpec]) -> ModelTurn:
+        self._tools = [_tool_json(tool) for tool in tools]
+        return self._create([{"role": "user", "content": text}])
 
     def _create(self, items: list[dict[str, Any]]) -> ModelTurn:
         # Optional parameters are left out, not sent as null; the API rejects an empty tools list.
@@ -134,3 +136,13 @@ class OpenAIResponsesModel:
             if item.type == "function_call"
         )
         return ModelTurn(text=response.output_text, tool_calls=calls)
+
+
+def _tool_json(tool: ToolSpec) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "name": tool.name,
+        "description": tool.description,
+        "parameters": tool.parameters,
+        "strict": True,
+    }

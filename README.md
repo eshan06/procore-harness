@@ -19,6 +19,9 @@ The agent can find, open, and close Tasks, and nothing else.
 Anything else gets the fixed reply "I can only find, open, and close Procore Tasks." with no tool calls.
 Set `OPENAI_API_KEY` in `.env`; `PROCORE_HARNESS_MODEL` picks the model.
 Before every open and close, the exact planned call is shown and you answer y/N; the default is No, and a non-interactive run without `--yes` counts as No.
+If the agent ends its reply with a question, an interactive run (a terminal, no `--yes`) prompts for your answer and continues the same run; an empty line ends it.
+Your reply goes through the `nga` and `mynga` guardrails too, and a block stays for the rest of the run.
+Replies count toward the same 8-turn cap; with `--yes` or without a terminal there is no prompt.
 `--dry-run` prints the planned calls and sends no write.
 Exit codes: 0 done, 2 refused by a guardrail, 3 declined at approval, 1 error.
 
