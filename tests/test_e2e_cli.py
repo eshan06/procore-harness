@@ -22,6 +22,7 @@ from fake_world import (
 
 import procore_harness
 from procore_harness import cli
+from procore_harness.agent import INSTRUCTIONS, OUT_OF_SCOPE_REPLY
 from procore_harness.model import ModelTurn, ToolResult
 
 
@@ -343,3 +344,24 @@ def test_console_script_exits_with_the_cli_code(monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(SystemExit) as exc:
         procore_harness.main()
     assert exc.value.code == 3
+
+
+# --- scope: anything that is not about Procore Tasks gets one fixed reply -----------------------
+
+
+def test_the_instructions_sent_to_the_model_are_the_scope_limited_ones() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text="ok"))
+    run_cli("whats your favorite color", model, world)
+    assert model.instructions == INSTRUCTIONS
+    assert OUT_OF_SCOPE_REPLY == "I can only find, open, and close Procore Tasks."
+    assert OUT_OF_SCOPE_REPLY in model.instructions
+
+
+def test_off_topic_request_prints_the_fixed_reply_with_zero_procore_requests() -> None:
+    world = FakeProcore()
+    model = ScriptedModel(ModelTurn(text=OUT_OF_SCOPE_REPLY))
+    run = run_cli("whats your favorite color", model, world)
+    assert run.code == 0
+    assert OUT_OF_SCOPE_REPLY in run.out
+    assert world.requests == []

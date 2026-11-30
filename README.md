@@ -16,6 +16,7 @@ uv run procore-harness "<request>" [--project-id N] [--yes] [--dry-run]
 ```
 
 The agent can find, open, and close Tasks, and nothing else.
+Anything else gets the fixed reply "I can only find, open, and close Procore Tasks." with no tool calls.
 Set `OPENAI_API_KEY` in `.env`; `PROCORE_HARNESS_MODEL` picks the model.
 Before every open and close, the exact planned call is shown and you answer y/N; the default is No, and a non-interactive run without `--yes` counts as No.
 `--dry-run` prints the planned calls and sends no write.
