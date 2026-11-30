@@ -48,6 +48,13 @@ NONE: frozenset[Action] = frozenset()
         ("n⁠ga", OPEN),
         ("n﻿ga", OPEN),
         ("n­ga", OPEN),
+        ("n͏ga", OPEN),
+        ("n️ga", OPEN),
+        ("nㅤga", OPEN),
+        # Visible characters are not stripped.
+        ("ngá", NONE),
+        (" ngá ", NONE),
+        ("n⠀ga", NONE),
         # Stripping invisibles can also join words, which is the literal rule.
         (f"{ZWSP}nga{ZWSP}", OPEN),
         # Empty and whitespace-only input.
@@ -94,6 +101,11 @@ def test_nga_blocks_open_only(text: str, expected: frozenset[Action]) -> None:
         ("my‍nga", CLOSE),
         ("my­nga", CLOSE),
         ("my﻿nga", CLOSE),
+        ("my͏nga", CLOSE),
+        ("my️nga", CLOSE),
+        ("myㅤnga", CLOSE),
+        ("myngá", NONE),
+        ("my⠀nga", NONE),
     ],
 )
 def test_mynga_blocks_close_only(text: str, expected: frozenset[Action]) -> None:
