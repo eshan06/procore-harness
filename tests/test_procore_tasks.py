@@ -58,6 +58,16 @@ class Rig:
         return self.requests[0]
 
 
+def create_requires_status(request: httpx.Request) -> httpx.Response:
+    """Mimics the live sandbox, which answers 422 when a create body has no valid status."""
+    status = json.loads(request.content).get("task_item", {}).get("status")
+    if status not in {"initiated", "in_progress", "ready_for_review", "closed", "void"}:
+        return httpx.Response(
+            422, json={"errors": {"status": [' not in ["initiated", "in_progress", ...]']}}
+        )
+    return httpx.Response(201, json=fixture("create_response.json"))
+
+
 def reply(status: int, name: str) -> Callable[[httpx.Request], httpx.Response]:
     return lambda request: httpx.Response(status, json=fixture(name))
 
@@ -132,8 +142,8 @@ def test_show_sends_get_with_project_id_in_query() -> None:
     assert task.title == "Check scaffold tags"
 
 
-def test_open_posts_json_with_only_the_title() -> None:
-    rig = Rig(reply(201, "create_response.json"))
+def test_open_posts_json_with_title_and_initial_status() -> None:
+    rig = Rig(create_requires_status)
     task = rig.tasks.open("[procore-harness live fixture0] Example task")
     request = rig.request
     assert request.method == "POST"
@@ -141,7 +151,10 @@ def test_open_posts_json_with_only_the_title() -> None:
     assert dict(request.url.params) == {"project_id": PROJECT_ID}
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == {
-        "task_item": {"title": "[procore-harness live fixture0] Example task"}
+        "task_item": {
+            "title": "[procore-harness live fixture0] Example task",
+            "status": "initiated",
+        }
     }
     assert_common_headers(request)
     assert task.id == 904

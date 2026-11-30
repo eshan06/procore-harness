@@ -8,8 +8,10 @@ https://developers.procore.com/reference/rest/task-items?version=latest
   `filters[id]`, `page`, and `per_page`. The array filters are documented as `style: form`,
   `explode: false`, so several values are sent comma-joined in one parameter.
 - Show: GET /rest/v1.0/task_items/{id}?project_id=...
-- Open: POST /rest/v1.0/task_items?project_id=... with JSON `{"task_item": {"title": ...}}`
-  (201 Created).
+- Open: POST /rest/v1.0/task_items?project_id=... with JSON
+  `{"task_item": {"title": ..., "status": "initiated"}}` (201 Created). The reference lists
+  `status` as optional, but the live sandbox rejects a create without it with HTTP 422, so it
+  is always sent.
 - Close: PATCH /rest/v1.0/task_items/{id}?project_id=... as multipart/form-data with only
   `task_item` status set to `closed` (200 OK). The docs do not say how to encode the nested
   field in multipart; the reference's code sample sends `task_item` as one JSON-string form part,
@@ -29,6 +31,7 @@ from typing import Any
 from procore_harness.procore.client import ProcoreClient
 
 TASK_ITEMS_PATH = "/rest/v1.0/task_items"
+OPEN_STATUS = "initiated"
 CLOSED_STATUS = "closed"
 DEFAULT_PER_PAGE = 100
 
@@ -103,13 +106,13 @@ class TaskItems:
         return _parse_task(response.json())
 
     def open(self, title: str) -> TaskItem:
-        """Create a Task Item with only a title; Procore fills in the rest."""
+        """Create a Task Item with a title and the initial status; Procore fills in the rest."""
         if not title.strip():
             raise ValueError("A Task Item needs a non-empty title.")
         response = self._client.post(
             TASK_ITEMS_PATH,
             params={"project_id": self._project_id},
-            json={"task_item": {"title": title}},
+            json={"task_item": {"title": title, "status": OPEN_STATUS}},
         )
         return _parse_task(response.json())
 
